@@ -13,7 +13,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use rusteda_compute::timing::lut::lookup;
 use rusteda_compute::timing::{
-    ArcClass, InArc, LevelizedTimingCsr, LutDesc, NO_PRED, NONE, Request, StartRows, TagMapRec,
+    ArcClass, InArc, LevelizedTimingCsr, NO_PRED, NONE, Request, StartRows, TagMapRec,
     TimingValues, absent, pred_source,
 };
 use rusteda_compute::{BackendKind, ComputeError, Precision};
@@ -821,15 +821,12 @@ fn eval_backward_pos(
     let out_begin = out_csr.ptr[src_pos] as usize;
     let out_end = out_csr.ptr[src_pos + 1] as usize;
     let classes = &lowered.luts.classes;
-    let luts: &[LutDesc] = &lowered.luts.luts;
-    let lut_data: &[f64] = &lowered.luts.data;
 
     for &(dst_pos_u32, arc_k_u32) in &out_csr.arcs[out_begin..out_end] {
         let dst_pos = dst_pos_u32 as usize;
         let arc_k = arc_k_u32 as usize;
         let in_arc = lowered.csr.in_arcs[arc_k];
         let cls = &classes[in_arc.class as usize];
-        let dst_load = lowered.load[dst_pos];
         let recs: &[TagMapRec] = if in_arc.map == NONE {
             &[]
         } else {
@@ -847,17 +844,7 @@ fn eval_backward_pos(
                     if s == absent(an_i) || !s.is_finite() {
                         continue;
                     }
-                    let delay = if let Some(rec) = lowered.arc_values.get(arc_k) {
-                        rec.delay[(ti * 2 + to) * 2 + an_i]
-                    } else if cls.is_wire() {
-                        match lowered.wires.get(arc_k) {
-                            Some(wr) => wr.delay[to * 2 + an_i],
-                            None => 0.0,
-                        }
-                    } else {
-                        let l = dst_load[to * 2 + an_i];
-                        lookup(luts, lut_data, cls.delay[to], [s, l, l])
-                    };
+                    let delay = arc_delay(lowered, arc_k, dst_pos, [ti, to, an_i], s);
 
                     if in_arc.map == NONE {
                         for t in 0..ntags {
@@ -903,6 +890,35 @@ fn eval_backward_pos(
                 }
             }
         }
+    }
+}
+
+/// The delay of CSR incoming arc `arc_k` into level position `dst_pos` for
+/// `[tr_in, tr_out, an]` from source transition `slew`, as the propagation evaluates it: the
+/// prepared arc value, else the wire record, else the cell's delay table at the destination load.
+pub(crate) fn arc_delay(
+    lowered: &LoweredCorner<'_>,
+    arc_k: usize,
+    dst_pos: usize,
+    [ti, to, an]: [usize; 3],
+    slew: f64,
+) -> f64 {
+    let cls = &lowered.luts.classes[lowered.csr.in_arcs[arc_k].class as usize];
+    if let Some(rec) = lowered.arc_values.get(arc_k) {
+        rec.delay[(ti * 2 + to) * 2 + an]
+    } else if cls.is_wire() {
+        lowered
+            .wires
+            .get(arc_k)
+            .map_or(0.0, |wr| wr.delay[to * 2 + an])
+    } else {
+        let l = lowered.load[dst_pos][to * 2 + an];
+        lookup(
+            &lowered.luts.luts,
+            &lowered.luts.data,
+            cls.delay[to],
+            [slew, l, l],
+        )
     }
 }
 
