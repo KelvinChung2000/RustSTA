@@ -78,6 +78,14 @@ impl PropagatedClocks {
     pub fn contains(&self, clock: ClockId) -> bool {
         self.values.get(clock.index()).is_some_and(Option::is_some)
     }
+    /// True when any clock has an arrival at `pin`.
+    pub fn reaches(&self, pin: NodeId) -> bool {
+        let rank = self.rank[pin.index()];
+        self.values
+            .iter()
+            .flatten()
+            .any(|rows| rows.row(rank).is_some())
+    }
     pub fn scope_name(&self) -> &'static str {
         if self.all_physical {
             "propagated"

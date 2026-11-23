@@ -253,6 +253,11 @@ impl IdealClockModel {
     pub fn is_propagated(&self, clock: ClockId) -> bool {
         self.propagated.as_ref().is_some_and(|p| p.contains(clock))
     }
+    /// True when a propagated clock has an arrival at `pin`, so that the delays of the arcs from
+    /// `pin` move clock arrivals (`STA-REQ-0910`).
+    pub fn has_propagated_arrival(&self, pin: NodeId) -> bool {
+        self.propagated.as_ref().is_some_and(|p| p.reaches(pin))
+    }
 
     /// The ideal clocks that reach `node` only through arcs that constants, case analysis or false
     /// `when` conditions disable (`STA-REQ-0822`).

@@ -157,20 +157,7 @@ impl ResolvedAnnotations {
             .map(|((&ends, _), _)| ends)
             .collect();
         if !unknown.is_empty() {
-            let first: Vec<String> = unknown
-                .iter()
-                .take(NAMED_UNKNOWN)
-                .map(|(from, to)| format!("node {} -> node {}", from.0, to.0))
-                .collect();
-            return Err(Diag::error(
-                "T0091",
-                format!(
-                    "corner '{corner}': {} delay annotations name no timing arc, first {} \
-                     (STA-REQ-0901)",
-                    unknown.len(),
-                    first.join(", ")
-                ),
-            ));
+            return Err(no_arc_error(corner, &unknown));
         }
         Ok(Self {
             arc_slot,
@@ -183,6 +170,36 @@ impl ResolvedAnnotations {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+
+    /// Annotates the graph arcs `arcs` and the launch arcs `launches` of `graph`, the arcs of one
+    /// `(from, to)` entry, with `delays`, replacing their earlier annotation (`STA-REQ-0907`).
+    pub fn set(&mut self, graph: &TimingGraph, arcs: &[u32], launches: &[u32], delays: ArcDelays) {
+        if self.arc_slot.is_empty() {
+            self.arc_slot = vec![NO_SLOT; graph.arcs().len()];
+            self.launch_slot = vec![NO_SLOT; graph.launches().len()];
+        }
+        let earlier = arcs
+            .iter()
+            .map(|&a| self.arc_slot[a as usize])
+            .chain(launches.iter().map(|&l| self.launch_slot[l as usize]))
+            .find(|&slot| slot != NO_SLOT);
+        let slot = match earlier {
+            Some(slot) => {
+                self.values[slot as usize] = delays;
+                slot
+            }
+            None => {
+                self.values.push(delays);
+                (self.values.len() - 1) as u32
+            }
+        };
+        for &a in arcs {
+            self.arc_slot[a as usize] = slot;
+        }
+        for &l in launches {
+            self.launch_slot[l as usize] = slot;
+        }
     }
 
     /// The annotation of graph arc `arc`.
@@ -202,6 +219,74 @@ impl ResolvedAnnotations {
             Some(&slot) if slot != NO_SLOT => Some(&self.values[slot as usize]),
             _ => None,
         }
+    }
+}
+
+pub(crate) fn no_arc_error(corner: &str, unknown: &[(NodeId, NodeId)]) -> Diag {
+    let first: Vec<String> = unknown
+        .iter()
+        .take(NAMED_UNKNOWN)
+        .map(|(from, to)| format!("node {} -> node {}", from.0, to.0))
+        .collect();
+    Diag::error(
+        "T0091",
+        format!(
+            "corner '{corner}': {} delay annotations name no timing arc, first {} \
+             (STA-REQ-0901)",
+            unknown.len(),
+            first.join(", ")
+        ),
+    )
+}
+
+/// The propagation arcs and launch arcs of a [`TimingGraph`], enabled or disabled, by their end
+/// nodes, so that a delta resolves an entry without a pass over the graph (`STA-REQ-0908`).
+#[derive(Debug, Clone)]
+pub struct ArcEnds {
+    arcs: Vec<(NodeId, NodeId, u32)>,
+    launches: Vec<(NodeId, NodeId, u32)>,
+}
+
+impl ArcEnds {
+    /// The arcs and launch arcs of `graph` by their ends.
+    #[must_use]
+    pub fn new(graph: &TimingGraph) -> Self {
+        let mut arcs: Vec<(NodeId, NodeId, u32)> = graph
+            .arcs()
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.src, a.dst, i as u32))
+            .collect();
+        let mut launches: Vec<(NodeId, NodeId, u32)> = graph
+            .launches()
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (l.clock_pin, l.out_pin, i as u32))
+            .collect();
+        arcs.sort_unstable();
+        launches.sort_unstable();
+        Self { arcs, launches }
+    }
+
+    /// The graph arcs from `from` to `to`, increasing.
+    #[must_use]
+    pub fn arcs(&self, from: NodeId, to: NodeId) -> Vec<u32> {
+        Self::between(&self.arcs, from, to)
+    }
+
+    /// The launch arcs from the clock pin `from` to the output `to`, increasing.
+    #[must_use]
+    pub fn launches(&self, from: NodeId, to: NodeId) -> Vec<u32> {
+        Self::between(&self.launches, from, to)
+    }
+
+    fn between(sorted: &[(NodeId, NodeId, u32)], from: NodeId, to: NodeId) -> Vec<u32> {
+        let first = sorted.partition_point(|&(f, t, _)| (f, t) < (from, to));
+        sorted[first..]
+            .iter()
+            .take_while(|&&(f, t, _)| (f, t) == (from, to))
+            .map(|&(_, _, i)| i)
+            .collect()
     }
 }
 

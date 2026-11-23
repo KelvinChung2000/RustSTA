@@ -31,20 +31,26 @@ pub(super) fn node_annotations(
     annotations
         .iter()
         .map(|(corner, a)| {
-            let by_node = a.map_keys(|key| {
-                key_index.get(&key).copied().ok_or_else(|| {
-                    Diag::error(
-                        "T0093",
-                        format!(
-                            "corner '{corner}': delay annotation key {key:?} names no node of the \
-                             netlist (STA-REQ-0905)"
-                        ),
-                    )
-                })
-            })?;
+            let by_node = a.map_keys(|key| node_of(key_index, corner, key))?;
             Ok((corner.clone(), Arc::new(by_node)))
         })
         .collect()
+}
+
+pub(super) fn node_of(
+    key_index: &FxHashMap<SessionNodeKey, NodeId>,
+    corner: &str,
+    key: SessionNodeKey,
+) -> Result<NodeId, Diag> {
+    key_index.get(&key).copied().ok_or_else(|| {
+        Diag::error(
+            "T0093",
+            format!(
+                "corner '{corner}': delay annotation key {key:?} names no node of the netlist \
+                 (STA-REQ-0905)"
+            ),
+        )
+    })
 }
 
 /// `annotations` keyed by the session keys `node_keys` of their nodes.

@@ -4,16 +4,17 @@
 //! Preparation and propagation of individual analysis corners.
 
 use super::{
-    AnalysisOptions, ArcTagMaps, BackwardPass, CompiledConstraints, ConstantPropagation,
-    CornerAnalysis, CornerEndpoints, CornerId, CornerLibs, Ctx, Diag, DriveCellEffect,
-    ExceptionContext, FrozenNetlist, FxHashMap, Ideal, IdealClockModel, KeepLowered,
-    LatchSlewTables, Library, LimitInputs, LoweredCorner, NetLoads, NetlistView, NoCppr, NodeId,
-    NodeOrdered, PhaseClock, Propagation, PropagationRecord, RangeTracker, RelationTable,
-    ResolvedWireModel, STATE_BYTES_PER_NODE_TAG, SeededStarts, Spef, TagTable, TimingGraph,
-    TimingLib, WireModelOption, add_latch_gq_slew_tables, build_latch_tag_maps,
-    build_net_load_overrides, build_start_rows, build_wireload_config, check_corner_limits,
-    check_max_transitions, discover_gating_sites, evaluate_all_checks, into_owned_lowered, lower,
-    lower_corner_with_derates, propagate_forward_cone, static_transitions,
+    AnalysisOptions, ArcTagMaps, BackwardPass, ClockGatingSite, CompiledConstraints,
+    ConstantPropagation, CornerAnalysis, CornerEndpoints, CornerId, CornerLibs, CornerLimits,
+    CornerRetime, Ctx, Diag, DriveCellEffect, ExceptionContext, FrozenNetlist, FxHashMap, Ideal,
+    IdealClockModel, KeepLowered, LatchSlewTables, Library, LimitInputs, LoweredCorner, NetLoads,
+    NetlistView, NoCppr, NodeId, NodeOrdered, PhaseClock, Propagation, PropagationRecord,
+    RangeTracker, RelationTable, ResolvedWireModel, STATE_BYTES_PER_NODE_TAG, SeededStarts, Spef,
+    StaticTransitions, TagTable, TimingGraph, TimingLib, TimingValues, WireModelOption,
+    add_latch_gq_slew_tables, build_latch_tag_maps, build_net_load_overrides, build_start_rows,
+    build_wireload_config, check_corner_limits, check_max_transitions, discover_gating_sites,
+    evaluate_all_checks, into_owned_lowered, lower, lower_corner_with_derates,
+    propagate_forward_cone, static_transitions,
 };
 use crate::engine::delay::annotate::ResolvedAnnotations;
 use std::sync::Arc;
@@ -544,7 +545,6 @@ pub(super) fn analyze_prepared_corner(
     prep: CornerPrep,
     record: &mut PropagationRecord,
 ) -> Result<CornerAnalysis, Diag> {
-    let netlist = netview.frozen();
     // 5. to 7. Start rows, latch maps and lowering, after the wire model, loads, clocks, tags and
     // exceptions of the preparation.
     let CornerSetup {
@@ -580,7 +580,6 @@ pub(super) fn analyze_prepared_corner(
     };
     clock.finish();
     let relations = RelationTable::new();
-    let mut range_tracker = RangeTracker::new();
 
     // 8. Propagate arrivals and slews (`STA-REQ-0400`..`0407`): every node, or the cone of the
     // nodes whose inputs differ from an earlier analysis (`STA-REQ-0453`, `STA-REQ-0601`).
@@ -656,72 +655,37 @@ pub(super) fn analyze_prepared_corner(
         }
     };
 
-    // 9. Check unanalyzed arcs, max capacitance, and max transition (`STA-REQ-0017`,
-    // `STA-REQ-0015`, `STA-REQ-0120`).
-    let clock = PhaseClock::start(ctx, "electrical_checks");
-    let (unanalyzed_arcs, unanalyzed_diags) = lib.unanalyzed_arc_warnings(netlist);
-    diags.extend(unanalyzed_diags);
-    net_loads.check_max_capacitance(netlist, &lib, &mut range_tracker);
-    check_max_transitions(netview, &lib, &node_values, &mut range_tracker);
-    // Pulse widths, periods and design rules of the pins (`STA-REQ-0800` to `STA-REQ-0810`).
-    let limits = check_corner_limits(
-        &LimitInputs {
+    if keep_lowered == KeepLowered::Full {
+        record.retime.push(CornerRetime {
+            exceptions: exceptions.clone(),
+            setup_diags: diags.len(),
+        });
+    }
+    let CornerChecks {
+        unanalyzed_arcs,
+        limits,
+        gating_sites,
+        endpoints,
+    } = check_corner(
+        &CornerCheckInputs {
+            corner_id,
+            corner_name,
             netview,
+            graph,
             lib: &lib,
             constraints,
+            options,
+            constant,
+            statics: &statics,
+            net_loads: &net_loads,
             clock_model: &clock_model,
             tags: &tags,
             node_values: &node_values,
-            net_loads: &net_loads,
-            pulse_rules: options.pulse_rules,
-            clock_limits: options.clock_limits,
-            constant,
-            statics: &statics,
+            ctx,
         },
-        options.max_limit_rows,
-        corner_id.index() == 0,
-        &mut range_tracker,
-        &mut diags,
-    );
-    clock.finish();
-
-    // 10. Discover clock-gating sites, evaluate all timing checks, and classify endpoints
-    // (`STA-REQ-0229`..`0226`).
-    let clock = PhaseClock::start(ctx, "timing_checks");
-    let gating_sites = discover_gating_sites(netview, graph, &lib, &clock_model);
-    let check_records = evaluate_all_checks(
-        netview,
-        graph,
-        &lib,
-        constraints,
-        &clock_model,
-        &NoCppr,
-        &tags,
         &mut exceptions,
-        &gating_sites,
-        &NodeOrdered(&node_values),
-        &mut range_tracker,
+        &mut diags,
     )?;
-    diags.extend(range_tracker.warnings(&lib.lut_bank));
-    if corner_id.index() == 0 {
-        diags.extend(exceptions.diagnostics());
-    }
-
-    clock.finish();
-    let clock = PhaseClock::start(ctx, "endpoints");
-    let endpoints = CornerEndpoints::build(
-        corner_name,
-        netview,
-        graph,
-        constraints,
-        &clock_model,
-        &tags,
-        &gating_sites,
-        &NodeOrdered(&node_values),
-        check_records,
-        constant,
-    );
-    clock.finish();
     let table_only = for_table.is_some();
     if let Some(lowered) = for_table {
         // The required times and slacks of the timing table (`STA-REQ-0227`), after which
@@ -764,4 +728,125 @@ pub(super) fn analyze_prepared_corner(
         ca.retain_for_table();
     }
     Ok(ca)
+}
+
+pub(crate) struct CornerCheckInputs<'a> {
+    pub corner_id: CornerId,
+    pub corner_name: &'a str,
+    pub netview: &'a NetlistView<'a>,
+    pub graph: &'a TimingGraph,
+    pub lib: &'a TimingLib,
+    pub constraints: &'a CompiledConstraints,
+    pub options: &'a AnalysisOptions,
+    pub constant: &'a [bool],
+    pub statics: &'a StaticTransitions,
+    pub net_loads: &'a NetLoads,
+    pub clock_model: &'a IdealClockModel,
+    pub tags: &'a TagTable,
+    pub node_values: &'a TimingValues,
+    pub ctx: Ctx<'a>,
+}
+
+pub(crate) struct CornerChecks {
+    pub unanalyzed_arcs: usize,
+    pub limits: CornerLimits,
+    pub gating_sites: Vec<ClockGatingSite>,
+    pub endpoints: CornerEndpoints,
+}
+
+pub(crate) fn check_corner(
+    input: &CornerCheckInputs<'_>,
+    exceptions: &mut ExceptionContext,
+    diags: &mut Vec<Diag>,
+) -> Result<CornerChecks, Diag> {
+    let CornerCheckInputs {
+        corner_id,
+        corner_name,
+        netview,
+        graph,
+        lib,
+        constraints,
+        options,
+        constant,
+        statics,
+        net_loads,
+        clock_model,
+        tags,
+        node_values,
+        ctx,
+    } = *input;
+    let netlist = netview.frozen();
+    let mut range_tracker = RangeTracker::new();
+    // 9. Check unanalyzed arcs, max capacitance, and max transition (`STA-REQ-0017`,
+    // `STA-REQ-0015`, `STA-REQ-0120`).
+    let clock = PhaseClock::start(ctx, "electrical_checks");
+    let (unanalyzed_arcs, unanalyzed_diags) = lib.unanalyzed_arc_warnings(netlist);
+    diags.extend(unanalyzed_diags);
+    net_loads.check_max_capacitance(netlist, lib, &mut range_tracker);
+    check_max_transitions(netview, lib, node_values, &mut range_tracker);
+    // Pulse widths, periods and design rules of the pins (`STA-REQ-0800` to `STA-REQ-0810`).
+    let limits = check_corner_limits(
+        &LimitInputs {
+            netview,
+            lib,
+            constraints,
+            clock_model,
+            tags,
+            node_values,
+            net_loads,
+            pulse_rules: options.pulse_rules,
+            clock_limits: options.clock_limits,
+            constant,
+            statics,
+        },
+        options.max_limit_rows,
+        corner_id.index() == 0,
+        &mut range_tracker,
+        diags,
+    );
+    clock.finish();
+
+    // 10. Discover clock-gating sites, evaluate all timing checks, and classify endpoints
+    // (`STA-REQ-0229`..`0226`).
+    let clock = PhaseClock::start(ctx, "timing_checks");
+    let gating_sites = discover_gating_sites(netview, graph, lib, clock_model);
+    let check_records = evaluate_all_checks(
+        netview,
+        graph,
+        lib,
+        constraints,
+        clock_model,
+        &NoCppr,
+        tags,
+        exceptions,
+        &gating_sites,
+        &NodeOrdered(node_values),
+        &mut range_tracker,
+    )?;
+    diags.extend(range_tracker.warnings(&lib.lut_bank));
+    if corner_id.index() == 0 {
+        diags.extend(exceptions.diagnostics());
+    }
+
+    clock.finish();
+    let clock = PhaseClock::start(ctx, "endpoints");
+    let endpoints = CornerEndpoints::build(
+        corner_name,
+        netview,
+        graph,
+        constraints,
+        clock_model,
+        tags,
+        &gating_sites,
+        &NodeOrdered(node_values),
+        check_records,
+        constant,
+    );
+    clock.finish();
+    Ok(CornerChecks {
+        unanalyzed_arcs,
+        limits,
+        gating_sites,
+        endpoints,
+    })
 }

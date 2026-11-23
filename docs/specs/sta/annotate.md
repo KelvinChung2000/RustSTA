@@ -48,3 +48,40 @@ no node of the edited netlist is the error `T0093`; the previous analysis stays.
 one corner (an empty set removes them) and re-times the session. With annotations present, the
 incremental analysis equals the full analysis of the same netlist and annotations bit for bit
 (STA-REQ-0601, STA-REQ-0455).
+
+## Delay deltas
+
+A place-and-route loop changes the delays of a few arcs per iteration. A delta updates those
+annotations in place and re-times the session without the work of `set_delay_annotations`, which
+freezes the netlist, compiles the constraints, builds the timing graph and lowers every corner again.
+
+**STA-REQ-0907** Delta batch. `TimingSession::merge_delay_annotations` takes a batch: for one or more
+corners, a set of entries `(from, to, delays)` keyed as in STA-REQ-0905. Each entry adds or replaces
+the annotation of its `(from, to)` in the annotation set of its corner, which stays the one record of
+the corner's annotations (`delay_annotations`). A delta cannot remove an annotation; an empty set
+through `set_delay_annotations` does. The session is re-timed once, after the whole batch. Every
+result then equals bit for bit that of `set_delay_annotations` with the merged set, and so the full
+analysis (STA-REQ-0906); a later netlist edit re-times from the merged set.
+
+**STA-REQ-0908** Validation. The whole batch is checked before any state changes: a corner that the
+analysis does not analyze is `T0092`, a corner without annotations is `T0094`, a key that names no
+node is `T0093` and an entry that names no arc is `T0091` (STA-REQ-0901). Delays are finite by
+construction (`T0090`, STA-REQ-0900). A rejected batch, or an update that fails after validation,
+leaves the annotations and the analysis of every corner unchanged.
+
+**STA-REQ-0909** No rebuild. A delta keeps the frozen netlist, the compiled constraints, the timing
+graph and the lowered problem of every corner. It replaces the prepared arc values of the annotated
+arcs (COMPUTE-REQ-0031) and the start rows of the annotated launch arcs with the values the lowering
+computes for them, derated as in STA-REQ-0902. The forward propagation starts from the destinations
+of the changed arcs and start rows, and the required times from the sources of the changed arcs.
+
+**STA-REQ-0910** Propagated clock network. An annotated arc whose source has an arrival of a
+propagated clock (STA-REQ-0711) re-times the clock network of its corner: the clock arrivals, the
+start rows and the latch tag map windows are rebuilt as the analysis builds them, which lowers the
+cone of the clock network again (not the corner), and the lowered tag maps take the new windows.
+When the new windows change which latch arcs carry tag maps, or how many records they carry, the
+lowered layout cannot take them in place: the delta fails with `T0100` (STA-REQ-0908).
+
+**STA-REQ-0911** Re-timed results. The timing checks, endpoints, pin limit checks and summaries of
+each updated corner, and the summary, status and diagnostics over the corners, are computed by the
+code of the full analysis from the re-propagated values.

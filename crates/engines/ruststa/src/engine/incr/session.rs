@@ -17,18 +17,19 @@ use rustc_hash::FxHashMap;
 use rusteda_core::diag::Severity;
 use rusteda_core::job::{Ctx, Diag};
 use rusteda_core::liberty::Library;
-use rusteda_core::netlist::{CellId, GateNetlist, PinDir};
+use rusteda_core::netlist::{CellId, FrozenNetlist, GateNetlist, PinDir};
 use rusteda_formats::sdc::{Env as SdcEnv, Limits as SdcLimits, Sdc, Source as SdcSource};
 
 use super::annotate::{SessionAnnotations, node_annotations, session_annotations};
 use super::cone::{
-    CornerBackwardState, IncrementalStats, NodeMapping, SessionNodeKey, propagate_backward_all,
-    propagate_backward_cone, session_node_keys,
+    CornerBackwardState, IncrementalStats, NodeMapping, PriorArcs, SessionNodeKey,
+    propagate_backward_all, propagate_backward_cone, session_node_keys,
 };
+use super::delta::DeltaIndex;
 use super::edit::{DirtyTracker, SessionError};
 use super::{PriorAnalysis, PriorCorner, intern_all_lib_cells, revision_cell_pins};
 use crate::engine::analysis::{
-    AnalysisOptions, CornerAnalysis, EngineAnalysis, Propagation, PropagationRecord,
+    AnalysisOptions, CornerAnalysis, CornerRetime, EngineAnalysis, Propagation, PropagationRecord,
     compile_corner_libs,
 };
 use crate::engine::graph::TimingGraph;
@@ -108,7 +109,27 @@ pub struct TimingSession {
     /// them keyed by the nodes of the current netlist.
     pub(super) annotations: SessionAnnotations,
     pub(super) state: SessionState,
+    pub(super) retime: RetimeState,
     pub(super) last_stats: IncrementalStats,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RetimeState {
+    pub frozen: FrozenNetlist<'static>,
+    pub constant: Vec<bool>,
+    pub corners: Vec<CornerRetime>,
+    pub index: Option<DeltaIndex>,
+}
+
+impl RetimeState {
+    fn new(frozen: FrozenNetlist<'static>, record: &mut PropagationRecord) -> Self {
+        Self {
+            frozen,
+            constant: std::mem::take(&mut record.constant),
+            corners: std::mem::take(&mut record.retime),
+            index: None,
+        }
+    }
 }
 
 impl TimingSession {
@@ -204,7 +225,7 @@ impl TimingSession {
         let frozen = netlist.freeze();
         let compiled = CompiledConstraints::compile(&sdc, &frozen, &corner_refs)
             .map_err(|e| SessionError::Diag(e.diags))?;
-        let (analysis, record) = EngineAnalysis::analyze_with(
+        let (analysis, mut record) = EngineAnalysis::analyze_with(
             &frozen,
             &corner_refs,
             Some(timing_libs),
@@ -222,8 +243,10 @@ impl TimingSession {
         };
         let n_nodes = analysis.graph.num_nodes();
         let n_corners = analysis.corners.len();
-        let state = into_state(analysis, record.lowered, backward);
+        let lowered = std::mem::take(&mut record.lowered);
+        let state = into_state(analysis, lowered, backward);
         drop(corner_refs);
+        let retime = RetimeState::new(frozen, &mut record);
         let node_keys = session_node_keys(&netlist);
         let key_index = key_index(&node_keys);
         let annotations = session_annotations(&options.analysis.annotations, &node_keys);
@@ -236,6 +259,7 @@ impl TimingSession {
             key_index,
             annotations,
             state,
+            retime,
             last_stats: IncrementalStats {
                 total_nodes: n_nodes,
                 dirty_instances: 0,
@@ -520,7 +544,7 @@ impl TimingSession {
                 })
                 .collect(),
         };
-        let (analysis, record) = EngineAnalysis::analyze_with(
+        let (analysis, mut record) = EngineAnalysis::analyze_with(
             &frozen,
             &corner_refs,
             Some(timing_libs),
@@ -561,8 +585,10 @@ impl TimingSession {
                     }
                 };
                 let (state, seeds, evaluated, changed_n) = propagate_backward_cone(
-                    Some(&self.state.graph),
-                    Some(&self.state.lowered[i]),
+                    PriorArcs::Lowered {
+                        graph: &self.state.graph,
+                        lowered: &self.state.lowered[i],
+                    },
                     &self.state.corners[i].node_values,
                     &self.state.backward[i],
                     &analysis.graph,
@@ -580,7 +606,10 @@ impl TimingSession {
             }
         }
         drop(prior);
-        self.state = into_state(analysis, record.lowered, backward);
+        let lowered = std::mem::take(&mut record.lowered);
+        self.state = into_state(analysis, lowered, backward);
+        drop(corner_refs);
+        self.retime = RetimeState::new(frozen, &mut record);
         self.options.analysis = options;
         self.key_index = new_index;
         self.node_keys = new_keys;

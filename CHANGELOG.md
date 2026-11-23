@@ -13,6 +13,13 @@ The format follows the "Keep a Changelog" convention; versions follow semantic v
   library and wire model delays of net, cell and clock-to-output launch arcs in the forward
   propagation, the required times and the propagated clock network; transitions stay computed.
   The incremental analysis equals the full analysis bit for bit (STA-REQ-0900 to STA-REQ-0906).
+- **Delay deltas:** `TimingSession::merge_delay_annotations` merges a batch of annotated arc
+  delays for one or more corners into the session's annotations and re-times it once, without
+  refreezing the netlist, recompiling the constraints, rebuilding the graph or lowering a corner
+  again: it patches the prepared arc values and launch start rows and propagates the forward and
+  backward cones. Arcs of a propagated clock network re-time the clock arrivals and latch windows.
+  Results equal `set_delay_annotations` with the merged set bit for bit (STA-REQ-0907 to
+  STA-REQ-0911).
 - **`ruststa run --concurrent-corners`:** the corners of a full analysis run at once already with
   one worker thread per corner (by default only with two), within the same `--max-state-gib`
   rule (STA-REQ-0024); the results are byte-identical, the peak memory holds the corners' states

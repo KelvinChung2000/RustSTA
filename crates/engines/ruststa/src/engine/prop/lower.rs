@@ -142,6 +142,13 @@ impl ArcTagMaps {
         self.by_arc.entry(arc_idx).or_default().push(rec);
     }
 
+    /// The graph arcs that carry a tag map with their records, by increasing arc index.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &[TagMapRec])> {
+        self.by_arc
+            .iter()
+            .map(|(&arc, recs)| (arc, recs.as_slice()))
+    }
+
     /// Returns the tag-map records for `TimingGraph` arc index `arc_idx`, if any.
     #[must_use]
     pub fn get(&self, arc_idx: u32) -> Option<&[TagMapRec]> {

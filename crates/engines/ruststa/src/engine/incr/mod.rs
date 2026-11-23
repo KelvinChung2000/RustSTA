@@ -20,6 +20,7 @@
 
 mod annotate;
 pub mod cone;
+mod delta;
 pub mod diff;
 pub mod edit;
 pub mod named;
@@ -34,8 +35,8 @@ use rusteda_core::liberty::{Direction, Library};
 use rusteda_core::netlist::{Conn, GateNetlist, InstId, NetId, PinDir};
 
 pub use cone::{
-    CornerBackwardState, IncrementalStats, NodeMapping, SessionNodeKey, propagate_backward_all,
-    propagate_backward_cone, propagate_forward_cone, session_node_keys,
+    CornerBackwardState, IncrementalStats, NodeMapping, PriorArcs, SessionNodeKey,
+    propagate_backward_all, propagate_backward_cone, propagate_forward_cone, session_node_keys,
 };
 pub use diff::{NetlistDiff, NetlistDiffSummary, diff_frozen_netlists};
 pub use edit::{SessionEdit, SessionError};

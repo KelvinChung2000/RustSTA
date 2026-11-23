@@ -75,6 +75,17 @@ pub struct NodeMapping {
 }
 
 impl NodeMapping {
+    /// The mapping of a netlist of `n` nodes onto itself, without edits.
+    #[must_use]
+    pub fn identity(n: usize) -> Self {
+        let nodes: Vec<Option<NodeId>> = (0..n as u32).map(|i| Some(NodeId(i))).collect();
+        Self {
+            new_to_old: nodes.clone(),
+            old_to_new: nodes,
+            directly_dirty: vec![false; n],
+        }
+    }
+
     /// Builds a [`NodeMapping`] from the index `old_index` (key to old node) of the `old_len` old
     /// node keys, the new node keys `new_keys` and the directly dirty keys `dirty_keys`, as a
     /// session keeps them between edits (`STA-REQ-0452`). A new node without an old key is
@@ -132,6 +143,22 @@ pub struct IncrementalStats {
     pub backward_nodes_evaluated: usize,
     /// Number of nodes whose backward `req` changed bitwise.
     pub backward_nodes_changed: usize,
+}
+
+/// What a backward cone compares to find the nodes whose outgoing arcs changed since the earlier
+/// analysis.
+#[derive(Debug, Clone, Copy)]
+pub enum PriorArcs<'a> {
+    /// The lowered problem of the earlier analysis, on its timing graph.
+    Lowered {
+        /// The earlier timing graph.
+        graph: &'a TimingGraph,
+        /// The earlier lowered problem.
+        lowered: &'a LoweredCorner<'a>,
+    },
+    /// The lowered problem was patched in place: true for each level position whose outgoing
+    /// arcs changed (`STA-REQ-0909`).
+    Patched(&'a [bool]),
 }
 
 /// Maps `old_node_values` (in `old` [`NodeId`] order) onto `new_lowered` (in `new_graph`
@@ -538,8 +565,7 @@ pub fn propagate_backward_all(
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn propagate_backward_cone(
-    old_graph: Option<&TimingGraph>,
-    old_lowered: Option<&LoweredCorner<'_>>,
+    prior_arcs: PriorArcs<'_>,
     old_node_values: &TimingValues,
     old_backward: &CornerBackwardState,
     new_graph: &TimingGraph,
@@ -566,7 +592,10 @@ pub fn propagate_backward_cone(
     let w = ntags as usize * 4;
     let endpoint_req = build_endpoint_req(n_new, ntags, records);
     let new_out_csr = OutgoingCsr::build(&new_lowered.csr);
-    let old_out_csr = old_lowered.map(|ol| OutgoingCsr::build(&ol.csr));
+    let old_out_csr = match prior_arcs {
+        PriorArcs::Lowered { lowered, .. } => Some(OutgoingCsr::build(&lowered.csr)),
+        PriorArcs::Patched(_) => None,
+    };
 
     let new_order = new_graph.order();
     let mut pos_req: Vec<f64> = (0..n_new * w).map(|i| absent_req(i % 2)).collect();
@@ -600,26 +629,30 @@ pub fn propagate_backward_cone(
                 &old_node_values.arr[old_v * w..(old_v + 1) * w],
                 &new_node_values.arr[new_v * w..(new_v + 1) * w],
             );
-            if ep_changed || slew_changed || arr_changed {
-                is_seed = true;
-            } else if let (Some(og), Some(ol), Some(o_out)) =
-                (old_graph, old_lowered, old_out_csr.as_ref())
-            {
-                let old_pos = og.topo_rank(old_node) as usize;
-                is_seed = !out_arcs_equivalent(
-                    og,
-                    ol,
-                    o_out,
-                    old_pos,
-                    new_graph,
-                    new_lowered,
-                    &new_out_csr,
-                    new_pos,
-                    mapping,
-                );
-            } else {
-                is_seed = true;
-            }
+            is_seed = ep_changed
+                || slew_changed
+                || arr_changed
+                || match (prior_arcs, old_out_csr.as_ref()) {
+                    (
+                        PriorArcs::Lowered {
+                            graph: og,
+                            lowered: ol,
+                        },
+                        Some(o_out),
+                    ) => !out_arcs_equivalent(
+                        og,
+                        ol,
+                        o_out,
+                        og.topo_rank(old_node) as usize,
+                        new_graph,
+                        new_lowered,
+                        &new_out_csr,
+                        new_pos,
+                        mapping,
+                    ),
+                    (PriorArcs::Patched(changed), _) => changed[new_pos],
+                    (PriorArcs::Lowered { .. }, None) => true,
+                };
         }
         if is_seed {
             seeds.push(new_pos as u32);

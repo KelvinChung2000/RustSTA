@@ -1,0 +1,27 @@
+[[suite]]
+name = "delay_annotations"
+requirement = [
+    "STA-REQ-0900",
+    "STA-REQ-0901",
+    "STA-REQ-0902",
+    "STA-REQ-0903",
+    "STA-REQ-0904",
+    "STA-REQ-0905",
+    "STA-REQ-0906",
+]
+test = "crates/engines/ruststa/tests/annotate.rs"
+description = "Annotated arc delays per corner: resolution, derated replacement, unchanged transitions and session updates, bit for bit against the full analysis."
+
+[[suite]]
+name = "delay_deltas"
+requirement = [
+    "STA-REQ-0901",
+    "STA-REQ-0902",
+    "STA-REQ-0907",
+    "STA-REQ-0908",
+    "STA-REQ-0909",
+    "STA-REQ-0910",
+    "STA-REQ-0911",
+]
+test = "crates/engines/ruststa/tests/delay_deltas.rs"
+description = "Delay deltas merged into a timing session and re-timed without a rebuild, bit for bit against set_delay_annotations and the full analysis after every step."

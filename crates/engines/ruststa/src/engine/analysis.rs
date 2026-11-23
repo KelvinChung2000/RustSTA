@@ -36,7 +36,7 @@ use crate::engine::input::libview::TimingLib;
 use crate::engine::input::{NetTarget, NetlistView};
 use crate::engine::limits::{
     ClockLimitScope, CornerLimits, DEFAULT_MAX_LIMIT_ROWS, LimitInputs, PulseRules,
-    check_corner_limits, static_transitions,
+    StaticTransitions, check_corner_limits, static_transitions,
 };
 use crate::engine::prop::backward::BackwardPass;
 use crate::engine::prop::checks::evaluate_all_checks;
@@ -66,6 +66,7 @@ mod corners;
 mod electrical;
 mod loads;
 pub use corners::lower_corners;
+pub(crate) use corners::{CornerCheckInputs, CornerChecks, check_corner};
 use corners::{
     CornerRun, CornerWires, analyze_one_corner, analyze_prepared_corner, parasitic_state_bytes,
     start_corner, wire_corner,
@@ -243,6 +244,21 @@ pub struct PropagationRecord {
     pub seeds: Vec<usize>,
     /// The node evaluations of the propagation.
     pub evaluated: Vec<u64>,
+    /// What a delay delta re-times each corner from, when the analysis kept every lowered problem
+    /// ([`KeepLowered::Full`], `STA-REQ-0909`).
+    pub retime: Vec<CornerRetime>,
+    /// The nodes that netlist constants and case analysis hold constant (`STA-REQ-0150`).
+    pub constant: Vec<bool>,
+}
+
+/// The state of a corner before its timing checks, from which a delay delta re-times the corner
+/// (`STA-REQ-0909`, `STA-REQ-0911`).
+#[derive(Debug, Clone)]
+pub struct CornerRetime {
+    /// The exception context of the corner's setup, before the checks resolve paths in it.
+    pub exceptions: ExceptionContext,
+    /// The number of the corner's diagnostics that its setup gave, which lead its diagnostics.
+    pub setup_diags: usize,
 }
 
 /// Which lowered problems an analysis keeps in its [`PropagationRecord`].
@@ -648,6 +664,7 @@ impl<'a> EngineAnalysis<'a> {
                 record.changed.extend(own.changed);
                 record.seeds.extend(own.seeds);
                 record.evaluated.extend(own.evaluated);
+                record.retime.extend(own.retime);
                 all_diags.extend(ca.diags.iter().cloned());
                 corner_results.push(ca);
             }
@@ -676,6 +693,7 @@ impl<'a> EngineAnalysis<'a> {
             }
         }
 
+        record.constant = constant;
         Ok((
             assemble_analysis(netview, graph, constraints, corner_results, all_diags),
             record,
@@ -975,43 +993,12 @@ fn assemble_analysis<'a>(
     corners: Vec<CornerAnalysis>,
     diags: Vec<Diag>,
 ) -> EngineAnalysis<'a> {
-    let first = &corners[0];
-    let wire_scope = first.wire_model.scope();
-    let corner_names: Vec<String> = corners.iter().map(|c| c.corner_name.clone()).collect();
-
-    let max_unanalyzed = corners
-        .iter()
-        .map(|c| c.unanalyzed_arcs as u32)
-        .max()
-        .unwrap_or(0);
-    let merged_unconstrained = corners
-        .iter()
-        .fold(UnconstrainedCounts::default(), |acc, c| {
-            acc.max_with(c.endpoints.unconstrained)
-        });
-    let completeness = ScopeCompleteness {
-        unanalyzed_arcs: max_unanalyzed,
-        unconstrained_endpoints: merged_unconstrained,
-    };
-
-    let scope = AnalysisScope {
-        corners: corner_names,
-        wire_model: wire_scope.wire_model.to_string(),
-        clock_model: first.clock_model.scope_name().to_string(),
-        cppr: "none".to_string(),
-        pocv: "none".to_string(),
-        crosstalk: "none".to_string(),
-        exceptions_applied: count_applied_exceptions(&constraints),
+    let AnalysisSummary {
+        scope,
         completeness,
-    };
-
-    let corner_summaries: Vec<CornerSummary> = corners
-        .iter()
-        .map(|c| c.endpoints.summary.clone())
-        .collect();
-    let sta_summary = StaSummary::from_corners(&corner_summaries);
-    let sta_status = StaStatusValue::compute(&sta_summary, &completeness);
-
+        sta_summary,
+        sta_status,
+    } = AnalysisSummary::of(&constraints, &corners);
     EngineAnalysis {
         netview,
         graph,
@@ -1022,5 +1009,59 @@ fn assemble_analysis<'a>(
         sta_summary,
         sta_status,
         diags,
+    }
+}
+
+pub(crate) struct AnalysisSummary {
+    pub scope: AnalysisScope,
+    pub completeness: ScopeCompleteness,
+    pub sta_summary: StaSummary,
+    pub sta_status: StaStatusValue,
+}
+
+impl AnalysisSummary {
+    pub(crate) fn of(constraints: &CompiledConstraints, corners: &[CornerAnalysis]) -> Self {
+        let first = &corners[0];
+        let wire_scope = first.wire_model.scope();
+        let corner_names: Vec<String> = corners.iter().map(|c| c.corner_name.clone()).collect();
+
+        let max_unanalyzed = corners
+            .iter()
+            .map(|c| c.unanalyzed_arcs as u32)
+            .max()
+            .unwrap_or(0);
+        let merged_unconstrained = corners
+            .iter()
+            .fold(UnconstrainedCounts::default(), |acc, c| {
+                acc.max_with(c.endpoints.unconstrained)
+            });
+        let completeness = ScopeCompleteness {
+            unanalyzed_arcs: max_unanalyzed,
+            unconstrained_endpoints: merged_unconstrained,
+        };
+
+        let scope = AnalysisScope {
+            corners: corner_names,
+            wire_model: wire_scope.wire_model.to_string(),
+            clock_model: first.clock_model.scope_name().to_string(),
+            cppr: "none".to_string(),
+            pocv: "none".to_string(),
+            crosstalk: "none".to_string(),
+            exceptions_applied: count_applied_exceptions(constraints),
+            completeness,
+        };
+
+        let corner_summaries: Vec<CornerSummary> = corners
+            .iter()
+            .map(|c| c.endpoints.summary.clone())
+            .collect();
+        let sta_summary = StaSummary::from_corners(&corner_summaries);
+        let sta_status = StaStatusValue::compute(&sta_summary, &completeness);
+        Self {
+            scope,
+            completeness,
+            sta_summary,
+            sta_status,
+        }
     }
 }
