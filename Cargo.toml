@@ -34,6 +34,13 @@ rustc-hash = "=2.1.2"
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh3"] }
 
+[patch."https://github.com/lab-emi/RustEDA-Common.git"]
+rusteda-core = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-workspace = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-compute = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-formats = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-cli-common = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
