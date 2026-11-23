@@ -27,9 +27,13 @@ tag map (latch `D -> Q` arcs, STA-REQ-0221, and the tag changes of timing except
 arrival after the map's shift and window clamp, as the propagation evaluates the map. On the f64
 CPU backend, the arrival at the sink of a step equals its entry time plus its delay bit for bit.
 The arrival, required time and slack of a path are those of its check record (STA-REQ-0218 to
-STA-REQ-0224), including multicycle paths (STA-REQ-0271) and latch time borrowing, so that the
-slack of the worst path into an endpoint equals the endpoint's pin slack (STA-REQ-0227) and the
-arc slack of its domain pair on every arc of the path (STA-REQ-0914).
+STA-REQ-0224), including multicycle paths (STA-REQ-0271) and latch time borrowing, and the arrival
+at its last pin is the record's arrival. Two equalities follow. The slack of the first path of a
+domain pair equals the arc slack of that pair (STA-REQ-0914) on every arc of the path that follows
+its last clamped tag map step, since the arc slack subtracts the shift of a map without its clamp.
+The slack of a path whose record has the smallest slack of the bound at its endpoint over all
+domain pairs equals the endpoint's pin slack (STA-REQ-0227). Both hold up to the rounding of the
+forward sums against the backward differences, and bit for bit when every sum is exact.
 
 **STA-REQ-0920** Session query. `TimingSession::worst_paths(corner, bound, n)` returns, for each
 domain pair `(launch clock, capture clock)` of the corner's check records of the bound's family
@@ -46,7 +50,8 @@ transition; the arc and the source tag of the step are the incoming arc and, for
 map, the map record from that source whose propagated value is closest to the sink's arrival, the
 first in the propagation's evaluation order on a tie. The path starts at a pin without a
 predecessor. Its start is a launch when that pin is the output of exactly one enabled
-clock-to-output launch whose clock pin the start tag's clock edge reaches, and a seed otherwise
-(an input delay or a clock source). Two such launches into the same output are ambiguous and the
+clock-to-output launch that seeds the start tag: a clock edge that reaches its clock pin starts
+that tag there (STA-REQ-0217, the tag of a `-from` exception state included). It is a seed
+otherwise (an input delay or a clock source). Two such launches into the same output are ambiguous and the
 error `T0096`. Every pin carries its node, session node key (STA-REQ-0905), tag and transition,
 and every step its graph arc index.
