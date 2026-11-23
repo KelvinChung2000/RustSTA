@@ -10,6 +10,7 @@ recovery, removal, latch and clock-gating slacks of every timing endpoint, and t
 | Timing graph, slews, wire load and delay calculation | [delay.md](delay.md) |
 | Annotated arc delays (in-memory SDF back-annotation) | [annotate.md](annotate.md) |
 | Arc slack and criticality for timing-driven place and route | [arc-timing.md](arc-timing.md) |
+| Path reports of the propagated analysis | [path-reports.md](path-reports.md) |
 | Constants, case analysis and disabled arcs | [constants.md](constants.md) |
 | Clocks, relations, timing checks, latches and slack | [checks.md](checks.md) |
 | Command line and reports | [cli.md](cli.md) |
