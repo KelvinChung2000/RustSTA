@@ -32,7 +32,7 @@ use crate::engine::types::{An, NodeId};
 /// in declaration order, followed by connected instance pins in `(inst_id_index_order,
 /// inst.connected_order)`. Because [`PinId`] carries a generation counter, deleted and re-created
 /// pins in reused arena slots never collide.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SessionNodeKey {
     /// Top-level port bit index (`0..num_port_bits`).
     PortBit(u32),
@@ -750,6 +750,12 @@ fn out_arcs_equivalent(
             &old_lowered.load[o_dst_pos as usize],
             &new_lowered.load[n_dst_pos as usize],
         ) {
+            return false;
+        }
+        if old_lowered.arc_values.get(o_arc_k as usize)
+            != new_lowered.arc_values.get(n_arc_k as usize)
+            || old_lowered.wires.get(o_arc_k as usize) != new_lowered.wires.get(n_arc_k as usize)
+        {
             return false;
         }
         let oa: InArc = old_lowered.csr.in_arcs[o_arc_k as usize];
