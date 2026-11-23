@@ -18,6 +18,7 @@ use std::fmt;
 use rusteda_core::job::Ctx;
 use rusteda_core::liberty::Library;
 
+use super::arc_timing::arc_timing;
 use super::cone::propagate_backward_all;
 use super::session::{TimingSession, backend_name};
 use crate::engine::analysis::{CornerAnalysis, EngineAnalysis, Propagation};
@@ -251,7 +252,7 @@ impl TimingSession {
     /// `STA-REQ-0602`): the values and predecessors of every node and tag, the tags with their
     /// exception states, the check records after the timing exceptions and clock groups, the
     /// endpoints, path groups, summaries and diagnostics, the backward state when the session
-    /// keeps it, and the bytes of the timing table `sta.rbin`.
+    /// keeps it, the arc timing of every corner (`STA-REQ-0917`), and the bytes of the timing table `sta.rbin`.
     pub fn verify_against_full(&self) -> Result<(), BitwiseMismatch> {
         let frozen = self.netlist.freeze();
         let corner_refs: Vec<CornerLibs<'_>> = self
@@ -300,6 +301,12 @@ impl TimingSession {
                 "lowered",
                 &(&inc_l.arc_values, &inc_l.starts, &inc_l.csr.maps),
                 &(&full_l.arc_values, &full_l.starts, &full_l.csr.maps),
+            )?;
+            same_debug(
+                c_idx,
+                "arc_timing",
+                &arc_timing(&state.graph, inc_l, inc_c, &self.node_keys),
+                &arc_timing(&full.graph, full_l, full_c, &self.node_keys),
             )?;
             if let Some(inc_b) = state.backward.get(c_idx) {
                 let full_b = propagate_backward_all(

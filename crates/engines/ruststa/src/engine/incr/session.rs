@@ -21,6 +21,7 @@ use rusteda_core::netlist::{CellId, FrozenNetlist, GateNetlist, PinDir};
 use rusteda_formats::sdc::{Env as SdcEnv, Limits as SdcLimits, Sdc, Source as SdcSource};
 
 use super::annotate::{SessionAnnotations, node_annotations, session_annotations};
+use super::arc_timing::{ArcTimingTable, arc_timing};
 use super::cone::{
     CornerBackwardState, IncrementalStats, NodeMapping, PriorArcs, SessionNodeKey,
     propagate_backward_all, propagate_backward_cone, session_node_keys,
@@ -421,6 +422,31 @@ impl TimingSession {
                 )
             }
         }
+    }
+
+    /// The setup and hold slack and the criticality of every propagation arc of corner `corner`
+    /// (`STA-REQ-0912` to `STA-REQ-0917`); a corner that the session does not analyze is `T0095`.
+    pub fn arc_timing(&self, corner: &str) -> Result<ArcTimingTable, SessionError> {
+        let c = self
+            .state
+            .corners
+            .iter()
+            .position(|ca| ca.corner_name == corner)
+            .ok_or_else(|| {
+                SessionError::Diag(vec![Diag::error(
+                    "T0095",
+                    format!(
+                        "an arc timing query names corner '{corner}', which is not analyzed \
+                         (STA-REQ-0917)"
+                    ),
+                )])
+            })?;
+        Ok(arc_timing(
+            &self.state.graph,
+            &self.state.lowered[c],
+            &self.state.corners[c],
+            &self.node_keys,
+        ))
     }
 
     /// The backward state of corner `corner`, when the session keeps it.

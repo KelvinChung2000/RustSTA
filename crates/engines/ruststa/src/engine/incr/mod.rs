@@ -19,6 +19,7 @@
 //! - `ruststa whatif`: candidate edits evaluated on copies of one session.
 
 mod annotate;
+pub mod arc_timing;
 pub mod cone;
 mod delta;
 pub mod diff;
@@ -34,6 +35,9 @@ use rusteda_compute::timing::{CompiledLutBank, TimingValues};
 use rusteda_core::liberty::{Direction, Library};
 use rusteda_core::netlist::{Conn, GateNetlist, InstId, NetId, PinDir};
 
+pub use arc_timing::{
+    ArcTiming, ArcTimingRow, ArcTimingTable, Criticality, DomainPair, SetupTiming, arc_timing,
+};
 pub use cone::{
     CornerBackwardState, IncrementalStats, NodeMapping, PriorArcs, SessionNodeKey,
     propagate_backward_all, propagate_backward_cone, propagate_forward_cone, session_node_keys,

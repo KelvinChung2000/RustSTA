@@ -106,6 +106,7 @@ nav:
           - Inputs and corners: specs/sta/inputs.md
           - Delay and wire load: specs/sta/delay.md
           - Annotated arc delays: specs/sta/annotate.md
+          - Arc slack and criticality: specs/sta/arc-timing.md
           - Detailed parasitics: specs/sta/parasitics.md
           - RC waveforms and effective load: specs/sta/rc-waveforms.md
           - Propagated primary clocks: specs/sta/propagated-clock.md

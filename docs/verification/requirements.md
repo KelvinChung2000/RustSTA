@@ -494,6 +494,12 @@ more than 200 IDs is not expanded: only its first number counts as cited.
 | STA-REQ-0909 | docs/specs/sta/annotate.md | crates/engines/ruststa/src/engine/analysis.rs<br>crates/engines/ruststa/src/engine/incr/cone.rs<br>crates/engines/ruststa/tests/delay_deltas.rs |
 | STA-REQ-0910 | docs/specs/sta/annotate.md | crates/engines/ruststa/src/engine/incr/delta.rs<br>crates/engines/ruststa/src/engine/prop/clocks/ideal.rs<br>crates/engines/ruststa/tests/delay_deltas.rs |
 | STA-REQ-0911 | docs/specs/sta/annotate.md | crates/engines/ruststa/src/engine/analysis.rs<br>crates/engines/ruststa/src/engine/incr/delta.rs<br>crates/engines/ruststa/tests/delay_deltas.rs |
+| STA-REQ-0912 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/src/engine/incr/arc_timing.rs<br>crates/engines/ruststa/src/engine/incr/session.rs<br>crates/engines/ruststa/tests/arc_timing.rs |
+| STA-REQ-0913 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/src/engine/incr/arc_timing.rs<br>crates/engines/ruststa/tests/arc_timing.rs |
+| STA-REQ-0914 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/tests/arc_timing.rs |
+| STA-REQ-0915 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/src/engine/incr/arc_timing.rs<br>crates/engines/ruststa/tests/arc_timing.rs |
+| STA-REQ-0916 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/src/engine/incr/arc_timing.rs<br>crates/engines/ruststa/tests/arc_timing.rs |
+| STA-REQ-0917 | docs/specs/sta/arc-timing.md | crates/engines/ruststa/src/engine/incr/arc_timing.rs<br>crates/engines/ruststa/src/engine/incr/session.rs<br>crates/engines/ruststa/src/engine/incr/verify.rs<br>crates/engines/ruststa/tests/arc_timing.rs<br>crates/engines/ruststa/tests/delay_deltas.rs |
 | VERILOG-REQ-0001 | docs/specs/verilog/verilog.md | @common/crates/formats/rusteda-formats/src/verilog/lex.rs<br>@common/crates/formats/rusteda-formats/src/verilog/number.rs<br>@common/crates/formats/rusteda-formats/src/verilog/token.rs |
 | VERILOG-REQ-0002 | docs/specs/verilog/verilog.md | @common/crates/formats/rusteda-formats/src/verilog/lex.rs<br>@common/crates/formats/rusteda-formats/src/verilog/netlist.rs<br>@common/crates/formats/rusteda-formats/src/verilog/span.rs<br>@common/crates/formats/rusteda-formats/tests/verilog_parse_design.rs |
 | VERILOG-REQ-0100 | docs/specs/verilog/verilog.md | @common/crates/formats/rusteda-formats/src/verilog/ast.rs<br>@common/crates/formats/rusteda-formats/src/verilog/ast/stmt.rs<br>@common/crates/formats/rusteda-formats/src/verilog/parse/mod.rs<br>@common/crates/formats/rusteda-formats/tests/verilog_parse_design.rs |
@@ -635,8 +641,8 @@ more than 200 IDs is not expanded: only its first number counts as cited.
 | PROTO | 23 | 0 |
 | RCLI | 30 | 0 |
 | SDC | 57 | 0 |
-| STA | 204 | 0 |
+| STA | 210 | 0 |
 | VERILOG | 28 | 0 |
 | WS | 100 | 0 |
 
-611 requirements, 0 without a citing test or source.
+617 requirements, 0 without a citing test or source.

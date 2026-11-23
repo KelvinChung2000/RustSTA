@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 RustSTA contributors
 
 //! Delay deltas of a timing session against the full path of `set_delay_annotations` and the full
-//! analysis, bit for bit after every step (`STA-REQ-0907` to `STA-REQ-0911`).
+//! analysis, bit for bit after every step (`STA-REQ-0907` to `STA-REQ-0911`), with the arc timing
+//! of every step (`STA-REQ-0917`).
 
 mod support;
 
@@ -299,6 +300,10 @@ fn step(
         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     assert_eq!(lowered_text(fast), lowered_text(full), "{what}: lowered");
     assert_eq!(timing_bits(fast), timing_bits(full), "{what}: values");
+    for corner in batch.keys() {
+        let arcs = |s: &TimingSession| format!("{:?}", s.arc_timing(corner).expect("arc timing"));
+        assert_eq!(arcs(fast), arcs(full), "{what}: arc timing of {corner}");
+    }
 }
 
 fn one(

@@ -6,6 +6,13 @@ The format follows the "Keep a Changelog" convention; versions follow semantic v
 ## [Unreleased]
 
 ### Added
+- **Arc slack and criticality:** `TimingSession::arc_timing` returns, for every propagation arc of
+  a corner in one call, its setup and hold slack and its criticality `1 - slack / D_req`, where
+  `D_req` is the largest setup required time of the arc's launch and capture clock domain pair;
+  the slack and criticality in each domain pair are also returned. Arcs are keyed by graph arc
+  index, `(from, to)` node and `SessionNodeKey`; disabled, unreached and unconstrained arcs are
+  typed states. The result follows edits and delay deltas and equals that of the full analysis
+  bit for bit (STA-REQ-0912 to STA-REQ-0917).
 - **Annotated arc delays:** a caller that computes arc delays itself, such as a place-and-route
   tool, supplies them per corner as the in-memory form of SDF `IOPATH` and `INTERCONNECT`
   back-annotation, through `AnalysisOptions::annotations` (keyed by `NodeId`) or

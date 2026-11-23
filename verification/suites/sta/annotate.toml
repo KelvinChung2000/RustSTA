@@ -25,3 +25,16 @@ requirement = [
 ]
 test = "crates/engines/ruststa/tests/delay_deltas.rs"
 description = "Delay deltas merged into a timing session and re-timed without a rebuild, bit for bit against set_delay_annotations and the full analysis after every step."
+
+[[suite]]
+name = "arc_timing"
+requirement = [
+    "STA-REQ-0912",
+    "STA-REQ-0913",
+    "STA-REQ-0914",
+    "STA-REQ-0915",
+    "STA-REQ-0916",
+    "STA-REQ-0917",
+]
+test = "crates/engines/ruststa/tests/arc_timing.rs"
+description = "Setup and hold slack and criticality of every propagation arc per clock domain pair, hand-computed on small designs, against the per-pin slacks and bit for bit against the full analysis after delay deltas."

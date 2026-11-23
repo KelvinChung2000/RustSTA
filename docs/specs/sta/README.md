@@ -9,6 +9,7 @@ recovery, removal, latch and clock-gating slacks of every timing endpoint, and t
 | Inputs: netlist, cell libraries, corners, constraints | [inputs.md](inputs.md) |
 | Timing graph, slews, wire load and delay calculation | [delay.md](delay.md) |
 | Annotated arc delays (in-memory SDF back-annotation) | [annotate.md](annotate.md) |
+| Arc slack and criticality for timing-driven place and route | [arc-timing.md](arc-timing.md) |
 | Constants, case analysis and disabled arcs | [constants.md](constants.md) |
 | Clocks, relations, timing checks, latches and slack | [checks.md](checks.md) |
 | Command line and reports | [cli.md](cli.md) |
