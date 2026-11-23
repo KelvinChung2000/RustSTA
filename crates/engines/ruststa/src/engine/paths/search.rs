@@ -511,12 +511,12 @@ impl<'a> SearchCtx<'a> {
         let mut points = Vec::with_capacity(steps.len() + 1);
 
         // 1. Expand startpoint (`first.node`, `first.tag`, `first.tr`).
-        let mut curr_arr = if let Some((ck_pt, launch_pt, launch_arr)) =
-            self.expand_sequential_launch(first.node, first.tag, first.tr, an, first_slew)
+        let mut curr_arr = if let Some((ck_pt, launch_pt)) =
+            self.expand_sequential_launch(first.node, first.tag, first.tr, an, first_slew, init_arr)
         {
             points.push(ck_pt);
             points.push(launch_pt);
-            launch_arr
+            init_arr
         } else {
             let (inst_name, cell_name) = self.node_inst_and_cell(first.node);
             let arc_kind = if self.is_input_delay_port(first.node, first.tag) {
@@ -830,7 +830,7 @@ impl<'a> SearchCtx<'a> {
     }
 
     /// Expands a sequential startpoint (`r/Q` or `l/Q`) into `[clock_pin (Clock), out_pin (Launch)]`
-    /// (`STA-REQ-0228`).
+    /// (`STA-REQ-0228`), the output at its start-row arrival `launch_arr` (`STA-REQ-0919`).
     fn expand_sequential_launch(
         &self,
         out_node: NodeId,
@@ -838,7 +838,8 @@ impl<'a> SearchCtx<'a> {
         out_tr: Tr,
         an: An,
         out_slew: f64,
-    ) -> Option<(PathPoint, PathPoint, f64)> {
+        launch_arr: f64,
+    ) -> Option<(PathPoint, PathPoint)> {
         let c_idx = tag / 2;
         let src_edge = if tag.is_multiple_of(2) {
             Tr::Rise
@@ -901,7 +902,7 @@ impl<'a> SearchCtx<'a> {
             }
         }
 
-        let (launch_arr, clock_pin, pin_edge, _inst) = best?;
+        let (_, clock_pin, pin_edge, _inst) = best?;
         let ck_lat = canon_zero(ck.latency[an.index()]);
         let ck_slew = canon_zero(ck.transition[an.index()]);
         let (ck_inst, ck_cell) = self.node_inst_and_cell(clock_pin);
@@ -929,7 +930,7 @@ impl<'a> SearchCtx<'a> {
             arrival_ns: launch_arr,
             slew_ns: out_slew,
         };
-        Some((ck_point, launch_point, launch_arr))
+        Some((ck_point, launch_point))
     }
 
     fn is_input_delay_port(&self, node: NodeId, tag: usize) -> bool {
