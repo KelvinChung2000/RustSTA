@@ -4,7 +4,8 @@
 //! Integration tests for backward required-time propagation, per-pin slack, latch
 //! transparency/relaunch (`STA-REQ-0221`, `STA-REQ-0222`, `STA-REQ-0227`), recovery/removal
 //! checks (`STA-REQ-0224`), `k`-worst path search (`STA-REQ-0215`), and `PathHandle`
-//! ordering (`STA-REQ-0228`, `STA-REQ-0501`).
+//! ordering (`STA-REQ-0228`, `STA-REQ-0501`), and paths that carry the delays of a derated
+//! lowered problem (`STA-REQ-0918`, `STA-REQ-0919`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,6 +17,8 @@ use rusteda_core::liberty::{Direction, Library};
 use rusteda_core::netlist::{FrozenNetlist, PinDir};
 use rusteda_formats::liberty::read_text as read_lib;
 use rusteda_formats::verilog::netlist::read_structural;
+use ruststa::engine::delay::derate::TimingDerate;
+use ruststa::engine::delay::wire::Ideal;
 use ruststa::engine::graph::TimingGraph;
 use ruststa::engine::input::NetlistView;
 use ruststa::engine::input::constr::{CompiledConstraints, CornerLibs};
@@ -24,7 +27,7 @@ use ruststa::engine::paths::{
     PathArcKind, PathHandle, PathSearchOptions, PathTable, build_paths_from_backward,
 };
 use ruststa::engine::prop::backward::{
-    BackwardPass, EndpointCheckRole, analyze_corner_with_constraints,
+    BackwardPass, EndpointCheckRole, analyze_corner_with_constraints, evaluate_checks_and_backward,
     schedule_and_outputs_from_compiled,
 };
 use ruststa::engine::prop::lower::{BackendKind, LoweredCorner, LoweredResult, Precision};
@@ -911,6 +914,129 @@ fn corpus_thread_invariance_and_handle_determinism() {
             assert_eq!(a.node, b.node);
             assert_eq!(a.transition, b.transition);
             assert_eq!(a.arrival_ns.to_bits(), b.arrival_ns.to_bits());
+        }
+    }
+}
+
+const RECONVERGENT_V: &str = "module m (input ck, input a, input b, output q);\n\
+                 wire q1, q2, b1, b2, b3, m1, m2;\n\
+                 DFF r1 (.D(a), .CK(ck), .Q(q1));\n\
+                 DFF r2 (.D(b), .CK(ck), .Q(q2));\n\
+                 BUF u1 (.A(q1), .Y(b1));\n\
+                 INV u2 (.A(b1), .Y(b2));\n\
+                 INV u3 (.A(b2), .Y(b3));\n\
+                 AND2 g1 (.A(b3), .B(q1), .Y(m1));\n\
+                 AND2 g2 (.A(m1), .B(q2), .Y(m2));\n\
+                 DFF r3 (.D(m2), .CK(ck), .Q(q));\nendmodule\n";
+
+const RECONVERGENT_SDC: &str = "create_clock -name CK -period 1.5 -waveform {0 0.75} [get_ports ck]\n\
+                   set_input_delay -clock CK 0.2 [get_ports {a b}]\n\
+                   set_output_delay -clock CK 0.2 [get_ports q]\n";
+
+/// `env` with its lowered problem derated by `[early, late]`, propagated and checked again.
+fn derated(env: FullEnv, [early, late]: [f64; 2], opts: &PathSearchOptions) -> FullEnv {
+    let FullEnv {
+        frozen,
+        graph,
+        tlib,
+        compiled,
+        mut lowered,
+        ..
+    } = env;
+    let netview = NetlistView::without_libraries(&frozen).expect("netview");
+    let mut derates = TimingDerate::default();
+    derates.set(An::Early, early).expect("early derate");
+    derates.set(An::Late, late).expect("late derate");
+    lowered.derates = derates;
+    lowered
+        .set_wire_values(&graph, &netview, &Ideal, &tlib, u64::MAX)
+        .expect("prepared arc values");
+    assert_eq!(
+        lowered.arc_values.is_empty(),
+        derates.is_identity(),
+        "a derate prepares arc values"
+    );
+    let result = lowered
+        .propagate(BackendKind::Cpu, Precision::F64, Ctx::NONE)
+        .expect("propagate");
+    let (sched, outputs) = schedule_and_outputs_from_compiled(&compiled, &graph);
+    let backward =
+        evaluate_checks_and_backward(&netview, &graph, &tlib, &sched, &outputs, &lowered, &result);
+    let paths = build_paths_from_backward(
+        &netview, &graph, &tlib, &sched, &lowered, &result, &backward, opts,
+    );
+    FullEnv {
+        frozen,
+        graph,
+        tlib,
+        compiled,
+        lowered,
+        result,
+        backward,
+        paths,
+    }
+}
+
+#[test]
+fn paths_carry_the_arrivals_of_a_derated_lowered_problem() {
+    let opts = PathSearchOptions {
+        nworst: 1,
+        max_paths: 64,
+        ..PathSearchOptions::default()
+    };
+    for (what, factors) in [
+        ("STA-REQ-0918 underated", [1.0, 1.0]),
+        ("STA-REQ-0918 late derate", [1.0, 1.5]),
+        ("STA-REQ-0918 early and late derate", [0.75, 1.25]),
+    ] {
+        let env = derated(
+            run_analytic(RECONVERGENT_V, RECONVERGENT_SDC, opts.clone()),
+            factors,
+            &opts,
+        );
+        assert!(!env.paths.is_empty(), "{what}: no paths");
+        for path in env.paths.paths() {
+            let tag = path.launch_tag.index();
+            for point in path
+                .points
+                .iter()
+                .skip_while(|p| p.arc_kind == PathArcKind::Clock)
+            {
+                let propagated =
+                    env.result
+                        .arrival(&env.graph, point.node, tag, point.transition, path.bound);
+                assert_eq!(
+                    point.arrival_ns.to_bits(),
+                    propagated.to_bits(),
+                    "{what} {}: STA-REQ-0919 arrival at {}",
+                    path.handle,
+                    point.pin_name
+                );
+            }
+            let worst_record = env
+                .backward
+                .requirements
+                .iter()
+                .filter(|r| r.node == path.endpoint && r.role == path.role && r.an == path.bound)
+                .map(|r| r.slack_ns)
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                path.slack_ns >= worst_record,
+                "{what} {}: STA-REQ-0919 slack {} below the endpoint's {worst_record}",
+                path.handle,
+                path.slack_ns
+            );
+        }
+        for req in &env.backward.requirements {
+            let Some(worst) = env.paths.worst_for_endpoint(req.node, req.an) else {
+                continue;
+            };
+            if worst.role == req.role {
+                assert!(
+                    worst.slack_ns <= req.slack_ns,
+                    "{what}: STA-REQ-0919 worst path"
+                );
+            }
         }
     }
 }
