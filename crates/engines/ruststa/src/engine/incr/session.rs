@@ -20,6 +20,7 @@ use rusteda_core::liberty::Library;
 use rusteda_core::netlist::{CellId, GateNetlist, PinDir};
 use rusteda_formats::sdc::{Env as SdcEnv, Limits as SdcLimits, Sdc, Source as SdcSource};
 
+use super::annotate::{SessionAnnotations, node_annotations, session_annotations};
 use super::cone::{
     CornerBackwardState, IncrementalStats, NodeMapping, SessionNodeKey, propagate_backward_all,
     propagate_backward_cone, session_node_keys,
@@ -103,6 +104,9 @@ pub struct TimingSession {
     pub(super) options: SessionOptions,
     pub(super) node_keys: Vec<SessionNodeKey>,
     pub(super) key_index: FxHashMap<SessionNodeKey, NodeId>,
+    /// The annotated arc delays by corner (`STA-REQ-0905`); `options.analysis.annotations` holds
+    /// them keyed by the nodes of the current netlist.
+    pub(super) annotations: SessionAnnotations,
     pub(super) state: SessionState,
     pub(super) last_stats: IncrementalStats,
 }
@@ -222,6 +226,7 @@ impl TimingSession {
         drop(corner_refs);
         let node_keys = session_node_keys(&netlist);
         let key_index = key_index(&node_keys);
+        let annotations = session_annotations(&options.analysis.annotations, &node_keys);
         Ok(Self {
             netlist,
             corner_libs: corners,
@@ -229,6 +234,7 @@ impl TimingSession {
             options,
             node_keys,
             key_index,
+            annotations,
             state,
             last_stats: IncrementalStats {
                 total_nodes: n_nodes,
@@ -471,13 +477,20 @@ impl TimingSession {
     }
 
     /// Recomputes the analysis after edits that changed the objects of `dirty`: a cone
-    /// propagation from the previous values, the rest as in the full analysis (`STA-REQ-0601`).
-    /// On an error the previous analysis stays.
+    /// propagation from the previous values, the rest as in the full analysis (`STA-REQ-0601`),
+    /// with the annotations resolved against the edited netlist (`STA-REQ-0905`). On an error the
+    /// previous analysis stays.
     pub(super) fn recompute(
         &mut self,
         dirty: &DirtyTracker,
     ) -> Result<IncrementalStats, SessionError> {
         let new_keys = session_node_keys(&self.netlist);
+        let new_index = key_index(&new_keys);
+        let options = AnalysisOptions {
+            annotations: node_annotations(&self.annotations, &new_index)
+                .map_err(|d| SessionError::Diag(vec![d]))?,
+            ..self.options.analysis.clone()
+        };
         let mapping = NodeMapping::from_key_index(
             &self.key_index,
             self.node_keys.len(),
@@ -512,7 +525,7 @@ impl TimingSession {
             &corner_refs,
             Some(timing_libs),
             compiled,
-            &self.options.analysis,
+            &options,
             Ctx::NONE,
             Propagation::Cone {
                 prior: &prior,
@@ -568,7 +581,8 @@ impl TimingSession {
         }
         drop(prior);
         self.state = into_state(analysis, record.lowered, backward);
-        self.key_index = key_index(&new_keys);
+        self.options.analysis = options;
+        self.key_index = new_index;
         self.node_keys = new_keys;
         self.last_stats = stats;
         Ok(stats)

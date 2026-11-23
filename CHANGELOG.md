@@ -6,6 +6,13 @@ The format follows the "Keep a Changelog" convention; versions follow semantic v
 ## [Unreleased]
 
 ### Added
+- **Annotated arc delays:** a caller that computes arc delays itself, such as a place-and-route
+  tool, supplies them per corner as the in-memory form of SDF `IOPATH` and `INTERCONNECT`
+  back-annotation, through `AnalysisOptions::annotations` (keyed by `NodeId`) or
+  `TimingSession::set_delay_annotations` (keyed by `SessionNodeKey`). Annotated delays replace the
+  library and wire model delays of net, cell and clock-to-output launch arcs in the forward
+  propagation, the required times and the propagated clock network; transitions stay computed.
+  The incremental analysis equals the full analysis bit for bit (STA-REQ-0900 to STA-REQ-0906).
 - **`ruststa run --concurrent-corners`:** the corners of a full analysis run at once already with
   one worker thread per corner (by default only with two), within the same `--max-state-gib`
   rule (STA-REQ-0024); the results are byte-identical, the peak memory holds the corners' states

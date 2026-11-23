@@ -13,7 +13,9 @@
 //! | [`wire_tree`] | Tree wire-load estimation (Phase 2b) | E14 |
 //! | [`spef`] | Parasitics from the revision's SPEF table (Phase 2b) | E14 |
 //! | [`derate`] | The derate seam [`Derate`](derate::Derate) (Phase 2b) | E9 |
+//! | [`annotate`] | Annotated arc delays (in-memory SDF back-annotation) | FPGA S2 |
 
+pub mod annotate;
 pub mod derate;
 pub mod driver;
 pub mod gate;

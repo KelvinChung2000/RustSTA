@@ -64,7 +64,11 @@ pub(super) fn prepare(
     wire_records: bool,
 ) -> Result<(), Diag> {
     let extracted = wire.scope_name() == "spef_rc";
-    if !extracted && !lib.has_mixed_thresholds() && lowered.derates.is_identity() {
+    if !extracted
+        && !lib.has_mixed_thresholds()
+        && lowered.derates.is_identity()
+        && lowered.annotations.is_empty()
+    {
         return Ok(());
     }
     let n = lowered.csr.nodes();
@@ -441,6 +445,7 @@ fn node_wave(
         let in_arc = lowered.csr.in_arcs[k];
         let cls = lowered.luts.classes[in_arc.class as usize];
         let raw = lowered.csr_raw_arc(graph, k);
+        let annotated = lowered.annotations.arc(lowered.csr_arc_to_graph_arc[k]);
         debug_assert_eq!(raw.dst, node);
         for ti in 0..2 {
             for to in 0..2 {
@@ -471,7 +476,10 @@ fn node_wave(
                     }
                     let j = (ti * 2 + to) * 2 + an;
                     let q = value.slew;
-                    values.delay[j] = value.delay * lowered.derates.for_bound(An::ALL[an]);
+                    let delay = annotated.map_or(value.delay, |a| {
+                        a.delay(Tr::ALL[ti], Tr::ALL[to], An::ALL[an])
+                    });
+                    values.delay[j] = delay * lowered.derates.for_bound(An::ALL[an]);
                     values.slew[j] = q;
                     let dst = &mut own_slew[to * 2 + an];
                     if an == 0 && q < *dst || an == 1 && q > *dst {

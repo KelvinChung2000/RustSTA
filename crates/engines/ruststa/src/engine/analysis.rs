@@ -11,7 +11,9 @@
 //! loads and propagation state belong to one corner. The orchestrator wires every seam: the wire
 //! model, the gate delay, derates, the clock model, CPPR and the exception state machine.
 
+use crate::engine::delay::annotate::{DelayAnnotations, ResolvedAnnotations};
 use crate::engine::delay::spef::{ParasiticInput, Spef};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -116,6 +118,9 @@ pub struct AnalysisOptions {
     /// corner, not only with two (`STA-REQ-0024`; `ruststa run --concurrent-corners`). The
     /// results are the same either way; running at once holds the states of the corners together.
     pub concurrent_corners: bool,
+    /// Annotated arc delays by corner name, keyed by the [`NodeId`]s of the analyzed frozen
+    /// netlist (`STA-REQ-0900`, `STA-REQ-0905`). A corner without an entry is not annotated.
+    pub annotations: BTreeMap<String, Arc<DelayAnnotations<NodeId>>>,
 }
 
 /// Default limit of the propagation state of one corner: 16 GiB (`STA-REQ-0024`).
@@ -138,11 +143,43 @@ impl Default for AnalysisOptions {
             pulse_rules: PulseRules::default(),
             clock_limits: ClockLimitScope::default(),
             concurrent_corners: false,
+            annotations: BTreeMap::new(),
         }
     }
 }
 
 impl AnalysisOptions {
+    /// Fails with `T0092` when an annotated corner is not one of `corners` (`STA-REQ-0901`).
+    pub fn check_annotated_corners(&self, corners: &[CornerLibs<'_>]) -> Result<(), Diag> {
+        match self
+            .annotations
+            .keys()
+            .find(|name| !corners.iter().any(|c| c.name == name.as_str()))
+        {
+            Some(name) => Err(Diag::error(
+                "T0092",
+                format!(
+                    "delay annotations name corner '{name}', which is not analyzed (STA-REQ-0901)"
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The annotations of `corner` resolved against `graph` (`STA-REQ-0901`).
+    pub fn resolved_annotations(
+        &self,
+        corner: &str,
+        graph: &TimingGraph,
+    ) -> Result<Arc<ResolvedAnnotations>, Diag> {
+        match self.annotations.get(corner) {
+            Some(annotations) => {
+                ResolvedAnnotations::resolve(graph, annotations, corner).map(Arc::new)
+            }
+            None => Ok(Arc::default()),
+        }
+    }
+
     /// The extracted parasitics of `corner`: `None` without parasitics, an error `T0070` when the
     /// parasitics are bound to other corners only (`STA-REQ-0820`).
     pub fn parasitics_for(&self, corner: &str) -> Result<Option<&Arc<ParasiticInput>>, Diag> {
@@ -270,6 +307,8 @@ pub struct CornerAnalysis {
     pub driving_cells: FxHashMap<NodeId, [[Option<DriveCellEffect>; 2]; 2]>,
     /// Tag-mapping records on latch `D -> Q` arcs.
     pub latch_maps: ArcTagMaps,
+    /// The corner's annotated arc delays (`STA-REQ-0902`).
+    pub annotations: Arc<ResolvedAnnotations>,
     /// Discovered combinational clock-gating check sites (`STA-REQ-0224`).
     pub gating_sites: Vec<ClockGatingSite>,
     /// Forward propagation results (`values` in level order, `stats`, `lower_s`).
@@ -450,6 +489,9 @@ impl<'a> EngineAnalysis<'a> {
         {
             return Err(constraints.diags);
         }
+        options
+            .check_annotated_corners(corners)
+            .map_err(|d| vec![d])?;
 
         // Overlap GPU kernel pre-warming with shared netlist/graph/library setup (`STA-REQ-0408`).
         let (setup_res, prewarm_res) =

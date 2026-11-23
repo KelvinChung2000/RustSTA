@@ -105,6 +105,7 @@ nav:
           - Static timing analysis: specs/sta/README.md
           - Inputs and corners: specs/sta/inputs.md
           - Delay and wire load: specs/sta/delay.md
+          - Annotated arc delays: specs/sta/annotate.md
           - Detailed parasitics: specs/sta/parasitics.md
           - RC waveforms and effective load: specs/sta/rc-waveforms.md
           - Propagated primary clocks: specs/sta/propagated-clock.md

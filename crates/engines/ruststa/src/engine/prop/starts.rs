@@ -17,6 +17,7 @@ use super::clocks::{ClockModel, source_edges_for_pin_tr};
 use super::exceptions::ExceptionContext;
 use super::lower::{GraphStartBuilder, StartRows};
 use super::tags::TagTable;
+use crate::engine::delay::annotate::ResolvedAnnotations;
 use crate::engine::delay::derate::{DelayKind, Derate, PathKind};
 use crate::engine::delay::gate::GateDelay;
 use crate::engine::delay::load::NetLoads;
@@ -59,8 +60,8 @@ pub struct SeededStarts {
 
 /// Seeds the [`StartRows`] of a corner from `constraints`, `clock_model`, `tags`, `lib`,
 /// `net_loads`, and `derate` (`STA-REQ-0201`, `STA-REQ-0217`, `STA-REQ-0218`, `STA-REQ-0219`).
-/// Each startpoint launches the tag of its `-from` exception state in `exceptions`
-/// (`STA-REQ-0271`).
+/// A launch arc of `annotations` takes its annotated delay (`STA-REQ-0902`). Each startpoint
+/// launches the tag of its `-from` exception state in `exceptions` (`STA-REQ-0271`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_start_rows<D: Derate>(
     netview: &NetlistView<'_>,
@@ -72,6 +73,7 @@ pub fn build_start_rows<D: Derate>(
     exceptions: &ExceptionContext,
     net_loads: &NetLoads,
     derate: &D,
+    annotations: &ResolvedAnnotations,
 ) -> Result<SeededStarts, Diag> {
     let n_nodes = graph.num_nodes();
     let ntags = tags.ntags_for_compute();
@@ -215,6 +217,9 @@ pub fn build_start_rows<D: Derate>(
                         else {
                             continue;
                         };
+                        let delay = annotations
+                            .launch(li)
+                            .map_or(delay, |a| a.delay(l.edge, to, an));
                         let factor =
                             derate.factor(DelayKind::Cell, PathKind::Data, l.out_pin, an, to);
                         let arr = ck_arr.latency + delay * factor;

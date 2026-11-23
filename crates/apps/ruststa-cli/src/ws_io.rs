@@ -420,6 +420,7 @@ pub fn analysis_settings(
         pulse_rules: opts.pulse_rules,
         clock_limits: opts.clock_limits,
         concurrent_corners: opts.concurrent_corners,
+        annotations: Default::default(),
     };
     Ok((
         analysis_opts,

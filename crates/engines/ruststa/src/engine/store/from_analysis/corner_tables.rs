@@ -79,6 +79,7 @@ pub(super) fn compute_corner_backward_pass(
         &ca.exceptions,
         &ca.net_loads,
         &analysis.constraints.timing_derate,
+        &ca.annotations,
     ) {
         // The same graph, starts and RC data passed analysis preflight already; the lowering is
         // the analysis's own (`lower_corner`), so the arc values equal those of a kept problem.
@@ -95,6 +96,7 @@ pub(super) fn compute_corner_backward_pass(
             &ca.wire_model,
             u64::MAX,
             analysis.constraints.timing_derate,
+            ca.annotations.clone(),
             None,
             false,
         )

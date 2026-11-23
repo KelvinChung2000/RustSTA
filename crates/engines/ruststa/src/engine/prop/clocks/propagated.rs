@@ -5,6 +5,7 @@
 //! Reuses the canonical timing CSR/NLDM/RC records; no clock paths are enumerated.
 use super::ideal::IdealClockModel;
 use super::{ClockArrival, SENSE_BOTH};
+use crate::engine::delay::annotate::ResolvedAnnotations;
 use crate::engine::{
     analysis::AnalysisOptions,
     delay::{load::NetLoads, wire::WireModel},
@@ -108,7 +109,8 @@ impl PropagatedClocks {
     }
 }
 
-/// Memory/work preflight before sense tracing, CSR allocation or clock propagation.
+/// Memory/work preflight before sense tracing, CSR allocation or clock propagation. The clock
+/// network takes the annotated delays of `annotations` (`STA-REQ-0902`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_model(
     view: &NetlistView<'_>,
@@ -118,6 +120,7 @@ pub fn build_model(
     wire: &dyn WireModel,
     constraints: &CompiledConstraints,
     options: &AnalysisOptions,
+    annotations: &Arc<ResolvedAnnotations>,
     diags: &mut Vec<Diag>,
 ) -> Result<IdealClockModel, Diag> {
     let n = graph.num_nodes() as u64;
@@ -260,6 +263,7 @@ pub fn build_model(
         &roots,
     )?;
     lowered.derates = constraints.timing_derate;
+    lowered.annotations = annotations.clone();
     lowered.start_drives = crate::engine::prop::starts::port_drives(&driving_cells);
     let mut propagate_all = |launched: &[(NodeId, [[f64; 2]; 2])],
                              model: &IdealClockModel|

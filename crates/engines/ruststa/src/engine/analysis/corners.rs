@@ -15,6 +15,8 @@ use super::{
     check_max_transitions, discover_gating_sites, evaluate_all_checks, into_owned_lowered, lower,
     lower_corner_with_derates, propagate_forward_cone, static_transitions,
 };
+use crate::engine::delay::annotate::ResolvedAnnotations;
+use std::sync::Arc;
 
 /// The analysis of one corner up to its lowered problem: steps 1 to 7 of [`analyze_one_corner`].
 struct CornerSetup<'l> {
@@ -26,6 +28,7 @@ struct CornerSetup<'l> {
     launch_slews: FxHashMap<NodeId, [f64; 4]>,
     driving_cells: FxHashMap<NodeId, [[Option<DriveCellEffect>; 2]; 2]>,
     latch_maps: ArcTagMaps,
+    annotations: Arc<ResolvedAnnotations>,
     lowered: LoweredCorner<'l>,
     diags: Vec<Diag>,
 }
@@ -152,6 +155,7 @@ pub(super) struct CornerPrep {
     clock_model: IdealClockModel,
     tags: TagTable,
     exceptions: ExceptionContext,
+    annotations: Arc<ResolvedAnnotations>,
     diags: Vec<Diag>,
     /// The estimated propagation state of the corner without the parsed parasitics that every
     /// corner counts ([`parasitic_state_bytes`]).
@@ -186,7 +190,9 @@ fn prepare_corner(
         extracted,
     } = wires;
 
-    // 3. Build ideal clock network (`STA-REQ-0200`).
+    // 3. Resolve the corner's annotated delays (`STA-REQ-0901`) and build the ideal clock
+    // network (`STA-REQ-0200`).
+    let annotations = options.resolved_annotations(corner_name, graph)?;
     let clock_model = crate::engine::prop::clocks::propagated::build_model(
         netview,
         graph,
@@ -195,6 +201,7 @@ fn prepare_corner(
         &wire_model,
         constraints,
         options,
+        &annotations,
         &mut diags,
     )?;
 
@@ -208,29 +215,32 @@ fn prepare_corner(
     }
     // Memory budget of the propagation state, checked before any of it is allocated (AGENTS
     // rule 9.2, `STA-REQ-0024`).
-    let own_state_bytes = (graph.num_nodes() as u64
-        * u64::from(tags.ntags_for_compute())
-        * STATE_BYTES_PER_NODE_TAG)
-        .saturating_add(
-            graph.num_nodes() as u64
-                * constraints
-                    .clocks
-                    .iter()
-                    .filter(|c| c.propagated && !c.is_virtual())
-                    .count() as u64
-                * 128,
-        )
-        .saturating_add(crate::engine::limits::retained_bytes(
-            graph.num_nodes(),
-            options.max_limit_rows,
-        ))
-        .saturating_add(
-            if extracted || lib.has_mixed_thresholds() || !constraints.timing_derate.is_identity() {
-                graph.arcs().len() as u64 * 192 + graph.num_nodes() as u64 * 128
-            } else {
-                0
-            },
-        );
+    let own_state_bytes =
+        (graph.num_nodes() as u64 * u64::from(tags.ntags_for_compute()) * STATE_BYTES_PER_NODE_TAG)
+            .saturating_add(
+                graph.num_nodes() as u64
+                    * constraints
+                        .clocks
+                        .iter()
+                        .filter(|c| c.propagated && !c.is_virtual())
+                        .count() as u64
+                    * 128,
+            )
+            .saturating_add(crate::engine::limits::retained_bytes(
+                graph.num_nodes(),
+                options.max_limit_rows,
+            ))
+            .saturating_add(
+                if extracted
+                    || lib.has_mixed_thresholds()
+                    || !constraints.timing_derate.is_identity()
+                    || !annotations.is_empty()
+                {
+                    graph.arcs().len() as u64 * 192 + graph.num_nodes() as u64 * 128
+                } else {
+                    0
+                },
+            );
     let state_bytes = own_state_bytes.saturating_add(parasitic_state_bytes(options));
     if state_bytes > options.max_state_bytes {
         let gib = |b: u64| b as f64 / f64::from(1u32 << 30);
@@ -253,6 +263,7 @@ fn prepare_corner(
         clock_model,
         tags,
         exceptions,
+        annotations,
         diags,
         own_state_bytes,
     })
@@ -308,6 +319,7 @@ fn start_prepared_corner(
         &prep.exceptions,
         &prep.net_loads,
         &constraints.timing_derate,
+        &prep.annotations,
     )?;
 
     // 6. Build latch `D -> Q` tag-mapping records (`STA-REQ-0221`, `STA-REQ-0222`).
@@ -351,6 +363,7 @@ fn lower_started_corner<'l>(
         clock_model,
         tags,
         exceptions,
+        annotations,
         diags,
         own_state_bytes: _,
     } = prep;
@@ -371,6 +384,7 @@ fn lower_started_corner<'l>(
         &wire_model,
         options.max_state_bytes,
         constraints.timing_derate,
+        annotations.clone(),
         latch_tables,
         wire_records,
     )?;
@@ -384,6 +398,7 @@ fn lower_started_corner<'l>(
         launch_slews: start_build.launch_slews,
         driving_cells: start_build.driving_cells,
         latch_maps,
+        annotations,
         lowered,
         diags,
     })
@@ -405,6 +420,9 @@ pub fn lower_corners(
             "one corner with a compiled library view per corner is required",
         )]);
     }
+    options
+        .check_annotated_corners(corners)
+        .map_err(|d| vec![d])?;
     let corner_lib_slices: Vec<&[Library]> = corners.iter().map(|c| c.libs).collect();
     let netview = NetlistView::with_corners(netlist, &corner_lib_slices)
         .map_err(|e| vec![Diag::error(e.code(), e.to_string())])?;
@@ -538,6 +556,7 @@ pub(super) fn analyze_prepared_corner(
         launch_slews,
         driving_cells,
         latch_maps,
+        annotations,
         lowered,
         mut diags,
     } = {
@@ -732,6 +751,7 @@ pub(super) fn analyze_prepared_corner(
         launch_slews,
         driving_cells,
         latch_maps,
+        annotations,
         gating_sites,
         propagated,
         node_values,

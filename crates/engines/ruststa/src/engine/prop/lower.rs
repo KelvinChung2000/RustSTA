@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rustc_hash::FxHashMap;
@@ -36,6 +37,7 @@ pub use rusteda_compute::timing::{
 pub use rusteda_compute::{BackendKind, ComputeError, Precision};
 use rusteda_core::job::{Ctx, Diag};
 
+use crate::engine::delay::annotate::ResolvedAnnotations;
 use crate::engine::delay::load::NetLoads;
 use crate::engine::delay::wire::{DriverLoad, WireModel};
 use crate::engine::graph::{ArcKind, ArcSense, GraphArc, TimingGraph};
@@ -178,6 +180,9 @@ pub struct LoweredCorner<'a> {
     pub ntags: u32,
     /// Global early/late delay factors, shared by all propagation backends.
     pub derates: crate::engine::delay::derate::TimingDerate,
+    /// Annotated delays that replace the computed delay of their arcs in the prepared arc values
+    /// (`STA-REQ-0902`); empty without annotations.
+    pub annotations: Arc<ResolvedAnnotations>,
     /// Per level-ordered node capacitive loads `[Rise/Early, Rise/Late, Fall/Early, Fall/Late]` in pF.
     pub load: Vec<[f64; 4]>,
     /// Startpoint rows in level-ordered node coordinates.
@@ -552,6 +557,7 @@ impl<'a> LoweredCorner<'a> {
             luts,
             ntags,
             derates: Default::default(),
+            annotations: Arc::default(),
             load,
             starts,
             wires: Vec::new(),

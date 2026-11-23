@@ -464,12 +464,14 @@ pub fn lower_corner<'l>(
         wire_model,
         max_state_bytes,
         Default::default(),
+        Default::default(),
         None,
         true,
     )
 }
 
-/// Lowers the timing graph including global early/late cell and net delay factors; with
+/// Lowers the timing graph including global early/late cell and net delay factors and the
+/// annotated delays of `annotations` (`STA-REQ-0902`); with
 /// `wire_records`, the RC preparation also keeps the wire records of the extracted net arcs
 /// ([`LoweredCorner::set_wire_values`] without them). The latch `D -> Q` transition tables of
 /// `latch_tables` are in `lib`'s bank ([`add_latch_gq_slew_tables`]); without them
@@ -488,6 +490,7 @@ pub fn lower_corner_with_derates<'l>(
     wire_model: &dyn WireModel,
     max_state_bytes: u64,
     derates: crate::engine::delay::derate::TimingDerate,
+    annotations: std::sync::Arc<crate::engine::delay::annotate::ResolvedAnnotations>,
     latch_tables: Option<&LatchSlewTables>,
     wire_records: bool,
 ) -> Result<LoweredCorner<'l>, Diag> {
@@ -496,6 +499,7 @@ pub fn lower_corner_with_derates<'l>(
     pin_latch_gq_slews_with(graph, launch_slews, &mut lowered, latch_tables);
     lowered.start_drives = launch_drives.clone();
     lowered.derates = derates;
+    lowered.annotations = annotations;
     if wire_records {
         lowered.set_wire_model(graph, netview, wire_model, lib, max_state_bytes)?;
     } else {

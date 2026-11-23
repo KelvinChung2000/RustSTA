@@ -18,6 +18,7 @@
 //!   timing table of an ancestor revision ([`update::AncestorTable`]).
 //! - `ruststa whatif`: candidate edits evaluated on copies of one session.
 
+mod annotate;
 pub mod cone;
 pub mod diff;
 pub mod edit;
@@ -83,6 +84,7 @@ pub fn into_owned_lowered(lowered: LoweredCorner<'_>) -> LoweredCorner<'static> 
         },
         ntags: lowered.ntags,
         derates: lowered.derates,
+        annotations: lowered.annotations,
         load: lowered.load,
         starts: lowered.starts,
         wires: lowered.wires,
