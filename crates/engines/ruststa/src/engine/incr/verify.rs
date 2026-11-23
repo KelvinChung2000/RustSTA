@@ -7,7 +7,8 @@
 //! The reference is [`EngineAnalysis::analyze`], the analysis of `ruststa run`, never the
 //! incremental code: the propagated values of every node and tag, the tags with their exception
 //! states, every check record after the timing exceptions and clock groups, the endpoints, path
-//! groups and summaries, the diagnostics, the backward state and the bytes of the timing table
+//! groups and summaries, the diagnostics, the backward state, the arc values, start rows and tag
+//! maps of the lowered problem the next update starts from, and the bytes of the timing table
 //! must all be equal. Structured values are compared through their `Debug` text, which writes every
 //! `f64` exactly (so that `-0.0` and `0.0` differ).
 
@@ -293,6 +294,13 @@ impl TimingSession {
         for (c_idx, (inc_c, full_c)) in state.corners.iter().zip(&full.corners).enumerate() {
             compare_values(self, c_idx, inc_c, full_c)?;
             compare_corner(c_idx, inc_c, full_c)?;
+            let (inc_l, full_l) = (&state.lowered[c_idx], &record.lowered[c_idx]);
+            same_debug(
+                c_idx,
+                "lowered",
+                &(&inc_l.arc_values, &inc_l.starts, &inc_l.csr.maps),
+                &(&full_l.arc_values, &full_l.starts, &full_l.csr.maps),
+            )?;
             if let Some(inc_b) = state.backward.get(c_idx) {
                 let full_b = propagate_backward_all(
                     &full.graph,
