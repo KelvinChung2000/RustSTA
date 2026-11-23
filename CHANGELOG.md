@@ -6,6 +6,12 @@ The format follows the "Keep a Changelog" convention; versions follow semantic v
 ## [Unreleased]
 
 ### Added
+- **Path reports:** `TimingSession::worst_paths(corner, bound, n)` returns, per launch and capture
+  clock domain pair, the `n` worst paths of the current analysis, one per endpoint, with each
+  pin's propagated arrival and each arc's delay, tag map shift and entry time; a launch reports its
+  clock pin, clock arrival and delay. Delays are those of the propagation: annotated delays times
+  the global derate (STA-REQ-0918 to STA-REQ-0921).
+
 - **Arc slack and criticality:** `TimingSession::arc_timing` returns, for every propagation arc of
   a corner in one call, its setup and hold slack and its criticality `1 - slack / D_req`, where
   `D_req` is the largest setup required time of the arc's launch and capture clock domain pair;
@@ -37,6 +43,13 @@ The format follows the "Keep a Changelog" convention; versions follow semantic v
   Scope metadata records applied derates. Unsupported derate scopes fail explicitly.
 - Constant endpoints retain their explicit disabled classification, including
   propagated tie-cell values, instead of appearing as missing timing arrivals.
+
+### Fixed
+- **Path tables of annotated or derated analyses:** `PathTable` traced paths over the library
+  delays and recomputed launch arrivals from the library, so paths of an analysis with annotated
+  delays, `set_timing_derate` or prepared arc values disagreed with its arrivals and slacks. Path
+  search, required times and arc timing now read arc delays through one function (STA-REQ-0918,
+  STA-REQ-0919).
 
 ### Changed
 - **Peak memory of `ruststa run` with several worker threads:** the `ruststa` program fixes the

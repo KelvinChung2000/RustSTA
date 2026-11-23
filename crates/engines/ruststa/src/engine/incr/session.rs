@@ -28,6 +28,7 @@ use super::cone::{
 };
 use super::delta::DeltaIndex;
 use super::edit::{DirtyTracker, SessionError};
+use super::worst_paths::{DomainPairPaths, worst_paths};
 use super::{PriorAnalysis, PriorCorner, intern_all_lib_cells, revision_cell_pins};
 use crate::engine::analysis::{
     AnalysisOptions, CornerAnalysis, CornerRetime, EngineAnalysis, Propagation, PropagationRecord,
@@ -427,26 +428,47 @@ impl TimingSession {
     /// The setup and hold slack and the criticality of every propagation arc of corner `corner`
     /// (`STA-REQ-0912` to `STA-REQ-0917`); a corner that the session does not analyze is `T0095`.
     pub fn arc_timing(&self, corner: &str) -> Result<ArcTimingTable, SessionError> {
-        let c = self
-            .state
-            .corners
-            .iter()
-            .position(|ca| ca.corner_name == corner)
-            .ok_or_else(|| {
-                SessionError::Diag(vec![Diag::error(
-                    "T0095",
-                    format!(
-                        "an arc timing query names corner '{corner}', which is not analyzed \
-                         (STA-REQ-0917)"
-                    ),
-                )])
-            })?;
+        let c = self.analyzed_corner(corner, "an arc timing query", "STA-REQ-0917")?;
         Ok(arc_timing(
             &self.state.graph,
             &self.state.lowered[c],
             &self.state.corners[c],
             &self.node_keys,
         ))
+    }
+
+    /// The `per_pair` worst paths of every launch and capture clock domain pair of corner
+    /// `corner` in the check family of `bound`, with the delay of every arc (`STA-REQ-0918` to
+    /// `STA-REQ-0921`); an unknown corner is `T0095`, an ambiguous launch `T0096`.
+    pub fn worst_paths(
+        &self,
+        corner: &str,
+        bound: An,
+        per_pair: usize,
+    ) -> Result<Vec<DomainPairPaths>, SessionError> {
+        let c = self.analyzed_corner(corner, "a path report", "STA-REQ-0920")?;
+        worst_paths(
+            &self.state.graph,
+            &self.state.lowered[c],
+            &self.state.corners[c],
+            &self.node_keys,
+            bound,
+            per_pair,
+        )
+        .map_err(|d| SessionError::Diag(vec![d]))
+    }
+
+    fn analyzed_corner(&self, corner: &str, query: &str, req: &str) -> Result<usize, SessionError> {
+        self.state
+            .corners
+            .iter()
+            .position(|ca| ca.corner_name == corner)
+            .ok_or_else(|| {
+                SessionError::Diag(vec![Diag::error(
+                    "T0095",
+                    format!("{query} names corner '{corner}', which is not analyzed ({req})"),
+                )])
+            })
     }
 
     /// The backward state of corner `corner`, when the session keeps it.

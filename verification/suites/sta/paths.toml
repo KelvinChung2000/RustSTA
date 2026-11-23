@@ -10,6 +10,8 @@ requirement = [
     "STA-REQ-0227",
     "STA-REQ-0228",
     "STA-REQ-0501",
+    "STA-REQ-0918",
+    "STA-REQ-0919",
 ]
 test = "crates/engines/ruststa/tests/required_paths.rs"
 cases = "verification/analytic/sta"

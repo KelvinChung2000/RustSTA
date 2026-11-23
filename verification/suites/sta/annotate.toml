@@ -38,3 +38,14 @@ requirement = [
 ]
 test = "crates/engines/ruststa/tests/arc_timing.rs"
 description = "Setup and hold slack and criticality of every propagation arc per clock domain pair, hand-computed on small designs, against the per-pin slacks and bit for bit against the full analysis after delay deltas."
+
+[[suite]]
+name = "path_reports"
+requirement = [
+    "STA-REQ-0918",
+    "STA-REQ-0919",
+    "STA-REQ-0920",
+    "STA-REQ-0921",
+]
+test = "crates/engines/ruststa/tests/path_reports.rs"
+description = "Worst paths per clock domain pair of a timing session against annotated delays times the derate, hand-computed multicycle and latch paths, the check records, pin slacks and arc slacks, after delay deltas and netlist edits."

@@ -49,9 +49,11 @@ over the predecessors of the propagation (STA-REQ-0400). A predecessor names a s
 transition; the arc and the source tag of the step are the incoming arc and, for an arc with a tag
 map, the map record from that source whose propagated value is closest to the sink's arrival, the
 first in the propagation's evaluation order on a tie. The path starts at a pin without a
-predecessor. Its start is a launch when that pin is the output of exactly one enabled
-clock-to-output launch that seeds the start tag: a clock edge that reaches its clock pin starts
-that tag there (STA-REQ-0217, the tag of a `-from` exception state included). It is a seed
-otherwise (an input delay or a clock source). Two such launches into the same output are ambiguous and the
-error `T0096`. Every pin carries its node, session node key (STA-REQ-0905), tag and transition,
-and every step its graph arc index.
+predecessor. Its start is a launch when that pin is the output of an enabled clock-to-output launch
+that seeds the start tag: a clock edge that reaches its clock pin starts that tag there
+(STA-REQ-0217, the tag of a `-from` exception state included). It is a seed otherwise (an input
+delay or a clock source). Several such launches from one clock pin with one clock arrival, such as
+state-dependent arcs, are one launch whose delay is that of the start row. Launches from two clock
+pins, or with two clock arrivals, into the same output are ambiguous and the error `T0096`.
+Every pin carries its node, session node key (STA-REQ-0905), tag and transition, and every step
+its graph arc index and the shift of its tag map record (`0` for an arc without a tag map).

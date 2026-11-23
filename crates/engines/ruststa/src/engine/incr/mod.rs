@@ -28,6 +28,7 @@ pub mod named;
 pub mod session;
 pub mod update;
 mod verify;
+pub mod worst_paths;
 
 use std::borrow::Cow;
 
@@ -51,6 +52,7 @@ pub use update::{
     select_ancestor, update_revision,
 };
 pub use verify::BitwiseMismatch;
+pub use worst_paths::{DomainPairPaths, PathPin, PathStart, PathStep, ReportedPath, worst_paths};
 
 use crate::engine::graph::TimingGraph;
 use crate::engine::input::libview::TimingLib;

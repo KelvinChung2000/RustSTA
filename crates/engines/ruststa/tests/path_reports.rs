@@ -157,6 +157,26 @@ const FLOP_DELAYS: &[Arc] = &[
     ("u2/Y", "y", 0.0625, 0.125),
 ];
 
+const FLOP_CLOCKED_DELAYS: &[Arc] = &[
+    ("clk", "r1/CLK", 0.125, 0.25),
+    ("a", "u1/A", 0.0625, 0.125),
+    ("u1/A", "u1/Y", 0.125, 0.25),
+    ("u1/Y", "r1/D", 0.0625, 0.125),
+    ("r1/CLK", "r1/Q", 0.25, 0.375),
+    ("r1/Q", "u2/A", 0.0625, 0.125),
+    ("u2/A", "u2/Y", 0.125, 0.25),
+    ("u2/Y", "y", 0.0625, 0.125),
+];
+
+const LATCH_CLOCKED_DELAYS: &[Arc] = &[
+    ("clk", "l1/G", 0.125, 0.25),
+    ("a", "u1/A", 0.0625, 0.125),
+    ("u1/A", "u1/Y", 0.125, 0.25),
+    ("u1/Y", "l1/D", 0.0625, 0.125),
+    ("l1/D", "l1/Q", 0.5, 0.75),
+    ("l1/Q", "y", 0.0625, 0.125),
+];
+
 const DERATE: [f64; 2] = [0.75, 1.5];
 
 type Arc = (&'static str, &'static str, f64, f64);
@@ -199,7 +219,12 @@ const FIXTURES: &[Fixture] = &[
     fixture("flop", FLOP, FLOP_SDC, FLOP_DELAYS),
     Fixture {
         propagated: true,
-        ..fixture("flop under a propagated clock", FLOP, FLOP_SDC, FLOP_DELAYS)
+        ..fixture(
+            "flop under a propagated clock",
+            FLOP,
+            FLOP_SDC,
+            FLOP_CLOCKED_DELAYS,
+        )
     },
     Fixture {
         propagated: true,
@@ -207,7 +232,7 @@ const FIXTURES: &[Fixture] = &[
             "latch under a propagated clock",
             LATCH,
             LATCH_SDC,
-            LATCH_DELAYS,
+            LATCH_CLOCKED_DELAYS,
         )
     },
     fixture(
@@ -506,13 +531,17 @@ fn steps_chain_the_propagated_arrivals_from_the_record_back_to_the_start() {
                 match path.launch {
                     PathStart::Seed => {}
                     PathStart::Launch {
-                        launch,
                         clock_pin,
                         clock_arrival_ns,
                         delay_ns,
                     } => {
-                        let l = graph.launches()[launch];
-                        assert_eq!((l.out_pin, l.clock_pin), (path.start.node, clock_pin));
+                        assert!(
+                            graph.launches().iter().enumerate().any(|(i, l)| {
+                                (l.out_pin, l.clock_pin) == (path.start.node, clock_pin)
+                                    && !graph.is_launch_disabled(i)
+                            }),
+                            "{what}: STA-REQ-0921 an enabled launch from the clock pin"
+                        );
                         assert_eq!(
                             delay_ns.to_bits(),
                             canon_f64(path.start.arrival_ns - clock_arrival_ns).to_bits(),
@@ -527,31 +556,89 @@ fn steps_chain_the_propagated_arrivals_from_the_record_back_to_the_start() {
     assert!(launches > 0, "no launch traced");
 }
 
+const TIE_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]
+set_input_delay 0 -clock clk [get_ports {a b c}]
+set_output_delay -max 1 -clock clk [get_ports {ya yb yc}]
+";
+
+struct HandCase {
+    fixture: Fixture,
+    records: &'static [(&'static str, f64, f64, f64)],
+    steps: &'static [(&'static str, &'static str, f64, f64, f64)],
+}
+
+fn hand_cases() -> [HandCase; 3] {
+    [
+        HandCase {
+            fixture: fixture("multicycle and false path", EXC, EXC_SDC, EXC_DELAYS),
+            records: &[("yc", 2.0, 9.0, 7.0), ("ya", 2.0, 19.0, 17.0)],
+            steps: &[("ya", "u1/Y", 0.0, 0.5, 1.0)],
+        },
+        HandCase {
+            fixture: fixture("equal slacks", EXC, TIE_SDC, EXC_DELAYS),
+            records: &[
+                ("ya", 2.0, 9.0, 7.0),
+                ("yb", 2.0, 9.0, 7.0),
+                ("yc", 2.0, 9.0, 7.0),
+            ],
+            steps: &[],
+        },
+        HandCase {
+            fixture: fixture(
+                "latch from the falling edge",
+                LATCH,
+                LATCH_FALL_SDC,
+                LATCH_DELAYS,
+            ),
+            records: &[("l1/D", 6.5, 6.5, 0.0), ("y", 2.375, 10.0, 7.625)],
+            steps: &[
+                ("y", "l1/D", 0.0, 6.375, 0.125),
+                ("y", "l1/Q", -5.0, 1.5, 0.75),
+                ("y", "y", 0.0, 2.25, 0.125),
+            ],
+        },
+    ]
+}
+
 #[test]
-fn a_multicycle_path_reports_its_moved_capture_and_a_false_path_none() {
-    let s = fixture("exc", EXC, EXC_SDC, EXC_DELAYS).session(None);
-    let pairs = paths(&s, An::Late, 3);
-    assert_eq!(pairs.len(), 1, "STA-REQ-0920 one domain pair");
-    let got: Vec<(String, f64, f64, f64)> = pairs[0]
-        .paths
-        .iter()
-        .map(|p| {
-            (
-                s.node_name(p.record.endpoint),
-                p.record.arrival,
-                p.record.required,
-                p.record.slack,
-            )
-        })
-        .collect();
-    assert_eq!(
-        got,
-        [
-            ("yc".to_owned(), 2.0, 9.0, 7.0),
-            ("ya".to_owned(), 2.0, 19.0, 17.0),
-        ],
-        "STA-REQ-0919 STA-REQ-0920"
-    );
+fn reported_paths_match_hand_computed_values() {
+    for case in hand_cases() {
+        let what = case.fixture.name;
+        let s = case.fixture.session(None);
+        let pairs = paths(&s, An::Late, usize::MAX);
+        assert_eq!(pairs.len(), 1, "{what}: STA-REQ-0920 one domain pair");
+        let got: Vec<(String, f64, f64, f64)> = pairs[0]
+            .paths
+            .iter()
+            .map(|p| {
+                let r = &p.record;
+                (s.node_name(r.endpoint), r.arrival, r.required, r.slack)
+            })
+            .collect();
+        let want: Vec<(String, f64, f64, f64)> = case
+            .records
+            .iter()
+            .map(|&(end, a, r, sl)| (end.to_owned(), a, r, sl))
+            .collect();
+        assert_eq!(got, want, "{what}: STA-REQ-0919 STA-REQ-0920");
+        for &(end, sink, shift, entry, delay) in case.steps {
+            let path = pairs[0]
+                .paths
+                .iter()
+                .find(|p| s.node_name(p.record.endpoint) == end)
+                .expect("a path into the endpoint");
+            let step = path
+                .steps
+                .iter()
+                .find(|st| s.node_name(st.pin.node) == sink)
+                .expect("a step into the sink");
+            assert_eq!(
+                (step.shift_ns, step.entry_ns, step.delay_ns),
+                (shift, entry, delay),
+                "{what} {end} {sink}: STA-REQ-0919 shift, entry and delay"
+            );
+        }
+    }
 }
 
 #[test]
@@ -672,6 +759,112 @@ fn the_report_follows_delay_deltas_and_netlist_edits() {
         format!("{:?}", paths(&fresh, An::Late, 1)),
         "STA-REQ-0920 the edited session equals a fresh one"
     );
+}
+
+fn launch_arc(clock: &str, when: &str, delay: f64) -> String {
+    let table = format!("(lut_2x2) {{ values (\"{delay}, {delay}\", \"{delay}, {delay}\"); }}");
+    format!(
+        "      timing () {{
+        related_pin : \"{clock}\";
+        timing_sense : non_unate;
+        timing_type : rising_edge;
+        {when}
+        cell_rise {table}
+        cell_fall {table}
+        rise_transition {table}
+        fall_transition {table}
+      }}
+"
+    )
+}
+
+fn two_launch_cell(name: &str, clocks: &[&str], arcs: &[String]) -> String {
+    let clock_pins: String = clocks
+        .iter()
+        .map(|c| {
+            format!("    pin ({c}) {{ direction : input; clock : true; capacitance : 0.002; }}\n")
+        })
+        .collect();
+    format!(
+        "  cell ({name}) {{
+    area : 5.0;
+    ff (IQ, IQN) {{ clocked_on : \"{}\"; next_state : \"D\"; }}
+{clock_pins}    pin (D) {{ direction : input; capacitance : 0.002; }}
+    pin (Q) {{
+      direction : output;
+      capacitance : 0.002;
+      function : \"IQ\";
+{}    }}
+  }}
+",
+        clocks[0],
+        arcs.concat()
+    )
+}
+
+#[test]
+fn launches_from_one_clock_pin_start_a_path_and_from_two_are_ambiguous() {
+    let cases = [
+        (
+            "wt_dff_when",
+            "wt_dff_when r1(.CLK(clk), .D(a), .Q(y));",
+            two_launch_cell(
+                "wt_dff_when",
+                &["CLK"],
+                &[
+                    launch_arc("CLK", "when : \"D\";", 0.125),
+                    launch_arc("CLK", "when : \"!D\";", 0.25),
+                ],
+            ),
+            None,
+        ),
+        (
+            "wt_dff_two_clocks",
+            "wt_dff_two_clocks r1(.CKA(clk), .CKB(clk), .D(a), .Q(y));",
+            two_launch_cell(
+                "wt_dff_two_clocks",
+                &["CKA", "CKB"],
+                &[launch_arc("CKA", "", 0.125), launch_arc("CKB", "", 0.25)],
+            ),
+            Some("T0096"),
+        ),
+    ];
+    for (cell, instance, text, want_err) in cases {
+        let base = library(Variant::Wt15);
+        let end = base.rfind('}').expect("library group");
+        let lib = read_text(&format!("{}{text}}}\n", &base[..end]), "wt15_launches")
+            .expect("library with the cell");
+        let netlist = format!("module top(input clk, input a, output y);\n  {instance}\nendmodule");
+        let netlist =
+            read_structural_netlist("launch.v", &netlist, std::slice::from_ref(&lib)).expect(cell);
+        let s = TimingSession::new(netlist, vec![lib], FLOP_SDC, AnalysisOptions::default())
+            .expect("session");
+        let q = s.find_node("r1/Q").expect("r1/Q");
+        let launches = s
+            .graph()
+            .launches()
+            .iter()
+            .filter(|l| l.out_pin == q)
+            .count();
+        assert_eq!(launches, 2, "{cell}: two launches into Q");
+        match (s.worst_paths("default", An::Late, 1), want_err) {
+            (Ok(pairs), None) => {
+                let path = pairs
+                    .iter()
+                    .flat_map(|p| &p.paths)
+                    .find(|p| p.start.node == q)
+                    .expect("a path from Q");
+                let PathStart::Launch { clock_pin, .. } = path.launch else {
+                    panic!("{cell}: STA-REQ-0921 a launch start");
+                };
+                assert_eq!(s.node_name(clock_pin), "r1/CLK", "{cell}: STA-REQ-0921");
+            }
+            (Err(err), Some(code)) => {
+                assert_eq!(err.code().as_deref(), Some(code), "{cell}: STA-REQ-0921");
+            }
+            (got, want) => panic!("{cell}: {got:?} where {want:?} was expected"),
+        }
+    }
 }
 
 #[test]

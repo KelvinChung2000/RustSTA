@@ -21,11 +21,12 @@ use rusteda_core::liberty::Library;
 use super::arc_timing::arc_timing;
 use super::cone::propagate_backward_all;
 use super::session::{TimingSession, backend_name};
+use super::worst_paths::worst_paths;
 use crate::engine::analysis::{CornerAnalysis, EngineAnalysis, Propagation};
 use crate::engine::input::constr::{CompiledConstraints, CornerLibs};
 use crate::engine::store::from_analysis::build_store_from_analysis;
 use crate::engine::store::layout::{StoreMode, StorePrecision};
-use crate::engine::types::NodeId;
+use crate::engine::types::{An, NodeId};
 
 /// Bitwise mismatch between incremental and full timing (`STA-REQ-0452` to `STA-REQ-0455`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,6 +309,28 @@ impl TimingSession {
                 &arc_timing(&state.graph, inc_l, inc_c, &self.node_keys),
                 &arc_timing(&full.graph, full_l, full_c, &self.node_keys),
             )?;
+            for bound in An::ALL {
+                same_debug(
+                    c_idx,
+                    "worst_paths",
+                    &worst_paths(
+                        &state.graph,
+                        inc_l,
+                        inc_c,
+                        &self.node_keys,
+                        bound,
+                        usize::MAX,
+                    ),
+                    &worst_paths(
+                        &full.graph,
+                        full_l,
+                        full_c,
+                        &self.node_keys,
+                        bound,
+                        usize::MAX,
+                    ),
+                )?;
+            }
             if let Some(inc_b) = state.backward.get(c_idx) {
                 let full_b = propagate_backward_all(
                     &full.graph,
