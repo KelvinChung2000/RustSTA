@@ -5,7 +5,6 @@
 //! [`BackwardPass`] (owner: E6; `STA-REQ-0227`).
 
 use rayon::prelude::*;
-use rusteda_compute::timing::lut::lookup;
 use rusteda_compute::timing::{NONE, TagMapRec, absent};
 
 use super::{BackwardPass, absent_req, canon_zero};
@@ -175,8 +174,6 @@ impl BackwardPass {
         acc: &mut [f64],
     ) {
         let classes = &lowered.luts.classes;
-        let luts = &lowered.luts.luts;
-        let data = &lowered.luts.data;
         let ntags = self.ntags.min(result.ntags());
         let slot = |t: usize, tr: usize, an: usize| (t * 2 + tr) * 2 + an;
         let fold = |acc: &mut [f64], i: usize, an_i: usize, cand: f64| {
@@ -190,7 +187,6 @@ impl BackwardPass {
             let (k, dst_pos) = (k as usize, dst_pos as usize);
             let in_arc = &lowered.csr.in_arcs[k];
             let dst_v = order[dst_pos].index();
-            let dst_load = lowered.load[dst_pos];
             let cls = &classes[in_arc.class as usize];
             let recs: &[TagMapRec] = if in_arc.map == NONE {
                 &[]
@@ -207,14 +203,7 @@ impl BackwardPass {
                         if s == absent(an_i) || !s.is_finite() {
                             continue;
                         }
-                        let d = if let Some(d) = lowered.arc_delay(k, (ti * 2 + to) * 2 + an_i) {
-                            d
-                        } else if cls.is_wire() {
-                            lowered.wires.get(k).map_or(0.0, |w| w.delay[to * 2 + an_i])
-                        } else {
-                            let l = dst_load[to * 2 + an_i];
-                            lookup(luts, data, cls.delay[to], [s, l, l])
-                        };
+                        let d = lowered.propagated_delay(k, dst_pos, [ti, to, an_i], s);
                         if in_arc.map == NONE {
                             for t in 0..ntags {
                                 let r_dst = self.tagged_req[self.req_idx(dst_v, t, to, an_i)];
@@ -393,13 +382,10 @@ impl BackwardPass {
         let in_ptr = &lowered.csr.in_ptr;
         let in_arcs = &lowered.csr.in_arcs;
         let classes = &lowered.luts.classes;
-        let luts = &lowered.luts.luts;
-        let data = &lowered.luts.data;
         let ntags = self.ntags.min(result.ntags());
 
         for (dst_pos, &dst_node) in order.iter().enumerate().rev() {
             let dst_v = dst_node.index();
-            let dst_load = lowered.load[dst_pos];
             let arc_lo = in_ptr[dst_pos] as usize;
             let arc_hi = in_ptr[dst_pos + 1] as usize;
 
@@ -424,15 +410,7 @@ impl BackwardPass {
                             if s == absent(an_i) || !s.is_finite() {
                                 continue;
                             }
-                            let d = if let Some(d) = lowered.arc_delay(k, (ti * 2 + to) * 2 + an_i)
-                            {
-                                d
-                            } else if cls.is_wire() {
-                                lowered.wires.get(k).map_or(0.0, |w| w.delay[to * 2 + an_i])
-                            } else {
-                                let l = dst_load[to * 2 + an_i];
-                                lookup(luts, data, cls.delay[to], [s, l, l])
-                            };
+                            let d = lowered.propagated_delay(k, dst_pos, [ti, to, an_i], s);
 
                             if in_arc.map == NONE {
                                 for t in 0..ntags {

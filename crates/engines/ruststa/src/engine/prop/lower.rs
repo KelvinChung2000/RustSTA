@@ -316,6 +316,34 @@ impl<'a> LoweredCorner<'a> {
         }
     }
 
+    /// The delay of CSR arc `k` into level position `dst_pos` for `[tr_in, tr_out, bound]` from
+    /// source transition `slew`, as the forward propagation evaluates it: the prepared delay
+    /// ([`Self::arc_delay`]), else the wire record, else the cell's delay table at the
+    /// destination load (`STA-REQ-0918`).
+    #[must_use]
+    pub fn propagated_delay(
+        &self,
+        k: usize,
+        dst_pos: usize,
+        [ti, to, an]: [usize; 3],
+        slew: f64,
+    ) -> f64 {
+        if let Some(d) = self.arc_delay(k, (ti * 2 + to) * 2 + an) {
+            return d;
+        }
+        let cls = &self.luts.classes[self.csr.in_arcs[k].class as usize];
+        if cls.is_wire() {
+            return self.wires.get(k).map_or(0.0, |w| w.delay[to * 2 + an]);
+        }
+        let l = self.load[dst_pos][to * 2 + an];
+        rusteda_compute::timing::lut::lookup(
+            &self.luts.luts,
+            &self.luts.data,
+            cls.delay[to],
+            [slew, l, l],
+        )
+    }
+
     /// Keeps only what the required-time propagation of the timing table reads
     /// (`BackwardPass::propagate`): the CSR, the tables, the loads and the delays of the arc
     /// values ([`Self::arc_delays`], in the allocation of the arc values, half of it released),

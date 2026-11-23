@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 use rusteda_compute::timing::{NONE, TagMapRec, TimingValues, absent};
 
-use super::cone::{CornerBackwardState, SessionNodeKey, arc_delay, propagate_backward_all};
+use super::cone::{CornerBackwardState, SessionNodeKey, propagate_backward_all};
 use crate::engine::analysis::CornerAnalysis;
 use crate::engine::graph::{ArcKind, DisableReason, TimingGraph};
 use crate::engine::prop::checks::SlackRecord;
@@ -175,7 +175,7 @@ impl CornerView<'_> {
                     if s == absent(an) || !s.is_finite() {
                         continue;
                     }
-                    let delay = arc_delay(lowered, k, dst_pos, [ti, to, an], s);
+                    let delay = lowered.propagated_delay(k, dst_pos, [ti, to, an], s);
                     let present = |t: usize| {
                         let x = self.values.arrival(src_pos, t, ti, an);
                         (x != absent(an) && x.is_finite()).then_some(x)
