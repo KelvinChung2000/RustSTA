@@ -933,8 +933,14 @@ const RECONVERGENT_SDC: &str = "create_clock -name CK -period 1.5 -waveform {0 0
                    set_input_delay -clock CK 0.2 [get_ports {a b}]\n\
                    set_output_delay -clock CK 0.2 [get_ports q]\n";
 
-/// `env` with its lowered problem derated by `[early, late]`, propagated and checked again.
-fn derated(env: FullEnv, [early, late]: [f64; 2], opts: &PathSearchOptions) -> FullEnv {
+/// `env` with its lowered problem derated by `[early, late]` and its start arrivals moved by
+/// `start_shift` ns, as an annotated launch delay moves them, propagated and checked again.
+fn derated(
+    env: FullEnv,
+    [early, late]: [f64; 2],
+    start_shift: f64,
+    opts: &PathSearchOptions,
+) -> FullEnv {
     let FullEnv {
         frozen,
         graph,
@@ -948,6 +954,9 @@ fn derated(env: FullEnv, [early, late]: [f64; 2], opts: &PathSearchOptions) -> F
     derates.set(An::Early, early).expect("early derate");
     derates.set(An::Late, late).expect("late derate");
     lowered.derates = derates;
+    for arrival in lowered.starts.arr.iter_mut().filter(|a| a.is_finite()) {
+        *arrival += start_shift;
+    }
     lowered
         .set_wire_values(&graph, &netview, &Ideal, &tlib, u64::MAX)
         .expect("prepared arc values");
@@ -984,14 +993,21 @@ fn paths_carry_the_arrivals_of_a_derated_lowered_problem() {
         max_paths: 64,
         ..PathSearchOptions::default()
     };
-    for (what, factors) in [
-        ("STA-REQ-0918 underated", [1.0, 1.0]),
-        ("STA-REQ-0918 late derate", [1.0, 1.5]),
-        ("STA-REQ-0918 early and late derate", [0.75, 1.25]),
+    for (what, factors, start_shift) in [
+        ("STA-REQ-0918 underated", [1.0, 1.0], 0.0),
+        ("STA-REQ-0918 late derate", [1.0, 1.5], 0.0),
+        ("STA-REQ-0918 early and late derate", [0.75, 1.25], 0.0),
+        ("STA-REQ-0919 start rows moved", [1.0, 1.0], 0.125),
+        (
+            "STA-REQ-0919 derated, start rows moved",
+            [0.75, 1.25],
+            0.125,
+        ),
     ] {
         let env = derated(
             run_analytic(RECONVERGENT_V, RECONVERGENT_SDC, opts.clone()),
             factors,
+            start_shift,
             &opts,
         );
         assert!(!env.paths.is_empty(), "{what}: no paths");
