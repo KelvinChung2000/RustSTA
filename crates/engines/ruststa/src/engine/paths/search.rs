@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use rusteda_compute::timing::lut::lookup;
 use rusteda_compute::timing::{NONE, TagMapRec, absent};
 use rusteda_core::job::Diag;
 
@@ -334,9 +333,6 @@ impl<'a> SearchCtx<'a> {
         let in_ptr = &self.lowered.csr.in_ptr;
         let in_arcs = &self.lowered.csr.in_arcs;
         let classes = &self.lowered.luts.classes;
-        let luts = &self.lowered.luts.luts;
-        let data = &self.lowered.luts.data;
-        let dst_load = self.lowered.load[dst_pos];
         let arc_lo = in_ptr[dst_pos] as usize;
         let arc_hi = in_ptr[dst_pos + 1] as usize;
 
@@ -364,15 +360,9 @@ impl<'a> SearchCtx<'a> {
                 if s == absent(an_i) || !s.is_finite() {
                     continue;
                 }
-                let l = dst_load[to * 2 + an_i];
-                let d = if cls.is_wire() {
-                    self.lowered
-                        .wires
-                        .get(csr_k)
-                        .map_or(0.0, |w| w.delay[to * 2 + an_i])
-                } else {
-                    lookup(luts, data, cls.delay[to], [s, l, l])
-                };
+                let d = self
+                    .lowered
+                    .propagated_delay(csr_k, dst_pos, [ti, to, an_i], s);
 
                 if in_arc.map == NONE {
                     if dst_tag >= ntags {
@@ -401,7 +391,10 @@ impl<'a> SearchCtx<'a> {
                         if x == absent(an_i) || !x.is_finite() {
                             continue;
                         }
-                        let Some(m) = self.eval_tag_map(r, x, s, l, cls.setup[ti], an_i) else {
+                        let Some(m) =
+                            self.lowered
+                                .tag_map_entry(r, csr_k, dst_pos, [ti, to, an_i], x, s)
+                        else {
                             continue;
                         };
                         let cand = canon_zero(m + d);
@@ -419,37 +412,6 @@ impl<'a> SearchCtx<'a> {
         }
 
         (best_idx, choices)
-    }
-
-    fn eval_tag_map(
-        &self,
-        r: &TagMapRec,
-        x: f64,
-        s: f64,
-        l: f64,
-        setup_lut: u32,
-        an: usize,
-    ) -> Option<f64> {
-        let mut m = x + r.shift;
-        if m < r.open[an] {
-            return None;
-        }
-        let close = if setup_lut != NONE {
-            let su = lookup(
-                &self.lowered.luts.luts,
-                &self.lowered.luts.data,
-                setup_lut,
-                [r.close_slew[an], s, l],
-            );
-            r.close[an] - su
-        } else {
-            r.close[an]
-        };
-        let cap = close.min(r.limit[an]);
-        if an == An::Late.index() && m > cap {
-            m = cap;
-        }
-        Some(canon_zero(m))
     }
 
     /// Traces the primary tree prefix backwards from `(node, tag, tr, an)` to its startpoint,
@@ -580,9 +542,6 @@ impl<'a> SearchCtx<'a> {
 
         // 2. Walk `steps[1..]` forward to accumulate exact step delays and arrivals.
         let g_arcs = self.graph.arcs();
-        let classes = &self.lowered.luts.classes;
-        let luts = &self.lowered.luts.luts;
-        let data = &self.lowered.luts.data;
 
         for idx in 1..steps.len() {
             let prev = steps[idx - 1];
@@ -592,29 +551,24 @@ impl<'a> SearchCtx<'a> {
             if csr_k == NONE {
                 return None;
             }
-            let in_arc = self.lowered.csr.in_arcs[csr_k as usize];
-            let cls = &classes[in_arc.class as usize];
+            let csr_k = csr_k as usize;
+            let in_arc = self.lowered.csr.in_arcs[csr_k];
             let src_pos = self.graph.topo_rank(prev.node) as usize;
             let dst_pos = self.graph.topo_rank(step.node) as usize;
-            let ti = prev.tr.index();
-            let to = step.tr.index();
+            let (ti, to) = (prev.tr.index(), step.tr.index());
+            let bits = [ti, to, an_i];
             let s_in = self.result.values.transition(src_pos, ti, an_i);
-            let l = self.lowered.load[dst_pos][to * 2 + an_i];
-            let d = if cls.is_wire() {
-                self.lowered
-                    .wires
-                    .get(csr_k as usize)
-                    .map_or(0.0, |w| w.delay[to * 2 + an_i])
-            } else {
-                lookup(luts, data, cls.delay[to], [s_in, l, l])
-            };
+            let d = self.lowered.propagated_delay(csr_k, dst_pos, bits, s_in);
 
             let entry_arr = if let Some(ri) = step.map_rec_idx
                 && in_arc.map != NONE
             {
                 let recs = self.lowered.csr.map(in_arc.map);
                 let r = recs.get(ri)?;
-                self.eval_tag_map(r, curr_arr, s_in, l, cls.setup[ti], an_i)?
+                canon_zero(
+                    self.lowered
+                        .tag_map_entry(r, csr_k, dst_pos, bits, curr_arr, s_in)?,
+                )
             } else {
                 curr_arr
             };

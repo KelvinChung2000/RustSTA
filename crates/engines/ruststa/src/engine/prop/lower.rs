@@ -344,6 +344,40 @@ impl<'a> LoweredCorner<'a> {
         )
     }
 
+    /// The arrival that tag map record `r` of CSR arc `k` into level position `dst_pos` passes
+    /// on from source arrival `arrival` for `[tr_in, tr_out, bound]` and source transition
+    /// `slew`, before the arc delay: shifted, `None` before the window opens, and clamped at the
+    /// limit and at the closing edge less the setup time, as the forward propagation evaluates
+    /// it (`STA-REQ-0919`).
+    #[must_use]
+    pub fn tag_map_entry(
+        &self,
+        r: &TagMapRec,
+        k: usize,
+        dst_pos: usize,
+        [ti, to, an]: [usize; 3],
+        arrival: f64,
+        slew: f64,
+    ) -> Option<f64> {
+        let m = arrival + r.shift;
+        if m < r.open[an] {
+            return None;
+        }
+        let mut cap = r.limit[an];
+        if r.close[an] < f64::INFINITY {
+            let cls = &self.luts.classes[self.csr.in_arcs[k].class as usize];
+            let l = self.load[dst_pos][to * 2 + an];
+            let setup = rusteda_compute::timing::lut::lookup(
+                &self.luts.luts,
+                &self.luts.data,
+                cls.setup[ti],
+                [r.close_slew[an], slew, l],
+            );
+            cap = cap.min(r.close[an] - setup);
+        }
+        Some(if m > cap { cap } else { m })
+    }
+
     /// Keeps only what the required-time propagation of the timing table reads
     /// (`BackwardPass::propagate`): the CSR, the tables, the loads and the delays of the arc
     /// values ([`Self::arc_delays`], in the allocation of the arc values, half of it released),
