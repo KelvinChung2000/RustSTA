@@ -168,6 +168,28 @@ impl ArcTagMaps {
     }
 }
 
+/// One arrival that an incoming arc offers a sink in the forward propagation
+/// ([`LoweredCorner::arc_candidates`], `STA-REQ-0919`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcCandidate {
+    /// The CSR arc.
+    pub csr_arc: usize,
+    /// The level position of the source.
+    pub src_pos: usize,
+    /// The tag at the source.
+    pub src_tag: usize,
+    /// The transition index at the source.
+    pub tr_in: usize,
+    /// The tag map record of the arc, `None` for an arc without a tag map.
+    pub record: Option<usize>,
+    /// The entry time: the source arrival, shifted and clamped by the tag map record.
+    pub entry: f64,
+    /// The arc delay.
+    pub delay: f64,
+    /// The offered arrival, `entry + delay`.
+    pub arrival: f64,
+}
+
 /// Lowered timing problem of one corner, ready for `rusteda_compute::timing` (`STA-REQ-0401`,
 /// `COMPUTE-REQ-0011` to `COMPUTE-REQ-0015`).
 #[derive(Debug, Clone)]
@@ -376,6 +398,75 @@ impl<'a> LoweredCorner<'a> {
             cap = cap.min(r.close[an] - setup);
         }
         Some(if m > cap { cap } else { m })
+    }
+
+    /// Visits, in the propagation's evaluation order, every arrival that the incoming arcs of
+    /// level position `dst_pos` offer to `[dst_tag, tr_out, bound]` from the propagated `values`
+    /// (`STA-REQ-0919`, `STA-REQ-0921`).
+    pub fn arc_candidates(
+        &self,
+        values: &TimingValues,
+        dst_pos: usize,
+        [dst_tag, to, an]: [usize; 3],
+        mut visit: impl FnMut(ArcCandidate),
+    ) {
+        let ntags = self.ntags as usize;
+        if dst_tag >= ntags {
+            return;
+        }
+        let present = |x: f64| x != absent(an) && x.is_finite();
+        let lo = self.csr.in_ptr[dst_pos] as usize;
+        let hi = self.csr.in_ptr[dst_pos + 1] as usize;
+        for k in lo..hi {
+            if self.is_slew_only(k) {
+                continue;
+            }
+            let in_arc = self.csr.in_arcs[k];
+            let src_pos = in_arc.src as usize;
+            let cls = &self.luts.classes[in_arc.class as usize];
+            for ti in 0..2 {
+                if !cls.allows(ti, to) {
+                    continue;
+                }
+                let s = values.transition(src_pos, ti, an);
+                if !present(s) {
+                    continue;
+                }
+                let delay = self.propagated_delay(k, dst_pos, [ti, to, an], s);
+                let mut offer = |src_tag: usize, record: Option<usize>, entry: f64| {
+                    visit(ArcCandidate {
+                        csr_arc: k,
+                        src_pos,
+                        src_tag,
+                        tr_in: ti,
+                        record,
+                        entry,
+                        delay,
+                        arrival: canon_zero(entry + delay),
+                    });
+                };
+                if in_arc.map == NONE {
+                    let x = values.arrival(src_pos, dst_tag, ti, an);
+                    if present(x) {
+                        offer(dst_tag, None, x);
+                    }
+                    continue;
+                }
+                for (ri, r) in self.csr.map(in_arc.map).iter().enumerate() {
+                    let src_tag = r.src_tag as usize;
+                    if r.dst_tag as usize != dst_tag || src_tag >= ntags {
+                        continue;
+                    }
+                    let x = values.arrival(src_pos, src_tag, ti, an);
+                    if !present(x) {
+                        continue;
+                    }
+                    if let Some(m) = self.tag_map_entry(r, k, dst_pos, [ti, to, an], x, s) {
+                        offer(src_tag, Some(ri), canon_zero(m));
+                    }
+                }
+            }
+        }
     }
 
     /// Keeps only what the required-time propagation of the timing table reads

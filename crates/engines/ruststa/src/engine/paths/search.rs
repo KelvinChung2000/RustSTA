@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use rusteda_compute::timing::{NONE, TagMapRec, absent};
+use rusteda_compute::timing::{NONE, absent};
 use rusteda_core::job::Diag;
 
 use super::{PathArcKind, PathHandle, PathPoint, TimingPath};
@@ -301,7 +301,6 @@ impl<'a> SearchCtx<'a> {
         let dst_pos = self.graph.topo_rank(dst_node) as usize;
         let to = dst_tr.index();
         let an_i = an.index();
-        let ntags = self.lowered.ntags as usize;
         let mut choices = Vec::new();
         let mut best_idx = None;
         let mut best_arr = absent(an_i);
@@ -330,86 +329,20 @@ impl<'a> SearchCtx<'a> {
         }
 
         // 2. Scan incoming CSR arcs in exact CSR order (`ti in 0..2`).
-        let in_ptr = &self.lowered.csr.in_ptr;
-        let in_arcs = &self.lowered.csr.in_arcs;
-        let classes = &self.lowered.luts.classes;
-        let arc_lo = in_ptr[dst_pos] as usize;
-        let arc_hi = in_ptr[dst_pos + 1] as usize;
-
-        for (csr_off, in_arc) in in_arcs[arc_lo..arc_hi].iter().enumerate() {
-            let csr_k = arc_lo + csr_off;
-            if self.lowered.is_slew_only(csr_k) {
-                continue;
-            }
-            let graph_arc_idx = self.lowered.csr_arc_to_graph_arc[csr_k];
-            let src_pos = in_arc.src as usize;
-            let src_node = self.graph.order()[src_pos];
-            let cls = &classes[in_arc.class as usize];
-            let recs: &[TagMapRec] = if in_arc.map == NONE {
-                &[]
-            } else {
-                self.lowered.csr.map(in_arc.map)
-            };
-
-            for ti in 0..2 {
-                if !cls.allows(ti, to) {
-                    continue;
+        self.lowered
+            .arc_candidates(&self.result.values, dst_pos, [dst_tag, to, an_i], |c| {
+                let src_node = self.graph.order()[c.src_pos];
+                let src_tr = if c.tr_in == 0 { Tr::Rise } else { Tr::Fall };
+                let graph_arc_idx = self.lowered.csr_arc_to_graph_arc[c.csr_arc];
+                let idx = choices.len();
+                choices.push(IncomingChoice {
+                    arc: Some((src_node, c.src_tag, src_tr, graph_arc_idx, c.record)),
+                });
+                if is_better(c.arrival, best_arr) {
+                    best_arr = c.arrival;
+                    best_idx = Some(idx);
                 }
-                let src_tr = if ti == 0 { Tr::Rise } else { Tr::Fall };
-                let s = self.result.values.transition(src_pos, ti, an_i);
-                if s == absent(an_i) || !s.is_finite() {
-                    continue;
-                }
-                let d = self
-                    .lowered
-                    .propagated_delay(csr_k, dst_pos, [ti, to, an_i], s);
-
-                if in_arc.map == NONE {
-                    if dst_tag >= ntags {
-                        continue;
-                    }
-                    let x = self.result.values.arrival(src_pos, dst_tag, ti, an_i);
-                    if x == absent(an_i) || !x.is_finite() {
-                        continue;
-                    }
-                    let cand = canon_zero(x + d);
-                    let idx = choices.len();
-                    choices.push(IncomingChoice {
-                        arc: Some((src_node, dst_tag, src_tr, graph_arc_idx, None)),
-                    });
-                    if is_better(cand, best_arr) {
-                        best_arr = cand;
-                        best_idx = Some(idx);
-                    }
-                } else {
-                    for (ri, r) in recs.iter().enumerate() {
-                        if r.dst_tag as usize != dst_tag || r.src_tag as usize >= ntags {
-                            continue;
-                        }
-                        let src_t = r.src_tag as usize;
-                        let x = self.result.values.arrival(src_pos, src_t, ti, an_i);
-                        if x == absent(an_i) || !x.is_finite() {
-                            continue;
-                        }
-                        let Some(m) =
-                            self.lowered
-                                .tag_map_entry(r, csr_k, dst_pos, [ti, to, an_i], x, s)
-                        else {
-                            continue;
-                        };
-                        let cand = canon_zero(m + d);
-                        let idx = choices.len();
-                        choices.push(IncomingChoice {
-                            arc: Some((src_node, src_t, src_tr, graph_arc_idx, Some(ri))),
-                        });
-                        if is_better(cand, best_arr) {
-                            best_arr = cand;
-                            best_idx = Some(idx);
-                        }
-                    }
-                }
-            }
-        }
+            });
 
         (best_idx, choices)
     }
