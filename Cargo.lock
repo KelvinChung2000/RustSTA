@@ -375,7 +375,7 @@ dependencies = [
 [[package]]
 name = "rusteda-cli-common"
 version = "0.1.0"
-source = "git+file:///home/kelvin/side-project/RustEDA-Common?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
 dependencies = [
  "clap",
  "clap_complete",
@@ -393,7 +393,7 @@ dependencies = [
 [[package]]
 name = "rusteda-compute"
 version = "0.1.0"
-source = "git+file:///home/kelvin/side-project/RustEDA-Common?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -404,7 +404,7 @@ dependencies = [
 [[package]]
 name = "rusteda-core"
 version = "0.1.0"
-source = "git+file:///home/kelvin/side-project/RustEDA-Common?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
 dependencies = [
  "bytemuck",
  "rustc-hash",
@@ -413,7 +413,7 @@ dependencies = [
 [[package]]
 name = "rusteda-formats"
 version = "0.1.0"
-source = "git+file:///home/kelvin/side-project/RustEDA-Common?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
 dependencies = [
  "flate2",
  "rayon",
@@ -427,7 +427,7 @@ dependencies = [
 [[package]]
 name = "rusteda-workspace"
 version = "0.1.0"
-source = "git+file:///home/kelvin/side-project/RustEDA-Common?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
 dependencies = [
  "bytemuck",
  "memmap2",

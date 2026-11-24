@@ -35,11 +35,11 @@ bytemuck = { version = "=1.25.2", features = ["derive"] }
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh3"] }
 
 [patch."https://github.com/lab-emi/RustEDA-Common.git"]
-rusteda-core = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-workspace = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-compute = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-formats = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-cli-common = { git = "file:///home/kelvin/side-project/RustEDA-Common", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-workspace = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-compute = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-formats = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+rusteda-cli-common = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
