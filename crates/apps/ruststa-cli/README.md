@@ -3,7 +3,7 @@
 The `ruststa` command-line program ([`docs/specs/sta/cli.md`](../../../docs/specs/sta/cli.md),
 [`docs/user/cli/README.md`](../../../docs/user/cli/README.md),
 [ADR 0008](../../../docs/adr/0008-cli-on-workspace.md)): static timing analysis, incremental
-updates, independent checking, and zero-copy queries on a RustEDA workspace.
+updates, independent checking, power analysis, and zero-copy queries on a RustEDA workspace.
 
 ## Subcommands
 
@@ -26,8 +26,26 @@ updates, independent checking, and zero-copy queries on a RustEDA workspace.
   - `ruststa report`: queries tabular sections (`summary`, `paths`, `endpoints`, `pins`, `clocks`,
     `checks`, `unconstrained`, `notes`) from memory-mapped `sta.rbin` with `--filter`, `--sort`,
     `--reverse`, `--limit`, and `--exact`.
+  - `ruststa power` reports internal, switching, and leakage power in watts for each selected
+    corner. Add `--hierarchy` for inclusive hierarchy totals or `--top-instances N` to display
+    the highest-power instances. `--out-rbin PATH` exports every instance and selected corner.
   - `ruststa completions`: prints shell completion scripts (`bash`, `zsh`, `fish`, `elvish`,
     `powershell`).
+
+## Power analysis
+
+```sh
+ruststa power -w ./ws --corner tt --lib ./cells.lib --vcd ./dump.vcd \
+  --vcd-scope tb/dut --hierarchy --top-instances 20 --out-rbin ./power.rbin
+```
+
+Without a waveform, power uses 0.1 transitions per clock cycle and 50% duty on primary inputs.
+Use `--saif` for SAIF activity or `--net-activity` and `--pin-activity` for explicit activity
+in transitions per second. Repeat `--lib` to supplement multiple named libraries with conditional
+leakage and internal power models. The compiled libraries provide fallback power models.
+
+`--format json` emits a `rusteda.v1` envelope. A single corner has its totals, groups and
+instances at the top level. Multi-corner output has the same fields in each entry of `corners`.
 
 ## Build features and backends
 

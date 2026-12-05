@@ -38,6 +38,7 @@ pub mod incr;
 pub mod input;
 pub mod limits;
 pub mod paths;
+pub mod power;
 pub mod prop;
 pub mod scope;
 pub mod session_api;

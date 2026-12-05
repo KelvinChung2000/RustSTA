@@ -11,6 +11,7 @@ pub mod inspect;
 pub mod memory;
 pub mod path;
 pub mod phases;
+mod power;
 pub mod report;
 pub mod report_limits;
 pub mod run;
@@ -555,16 +556,7 @@ fn run_inner(
         return ExitCode::from(0);
     }
 
-    let sub_name = match subcmd {
-        Command::Run(_) => "ruststa run",
-        Command::Update(_) => "ruststa update",
-        Command::Check(_) => "ruststa check",
-        Command::Path(_) => "ruststa path",
-        Command::Inspect(_) => "ruststa inspect",
-        Command::Report(_) => "ruststa report",
-        Command::Whatif(_) => "ruststa whatif",
-        Command::Completions(_) => "ruststa completions",
-    };
+    let sub_name = subcmd.envelope_command_name();
 
     let custom_pool = if cli.threads > 0 {
         match rayon::ThreadPoolBuilder::new()
@@ -650,6 +642,7 @@ fn run_inner(
         Command::Path(p) => path::exec_path(&ws, &ws_arg, p, &mut diags),
         Command::Inspect(ins) => inspect::exec_inspect(&ws, &ws_arg, ins, &mut diags),
         Command::Report(rep) => report::exec_report(&ws, &ws_arg, rep, &mut diags),
+        Command::Power(power) => power::exec_power(&ws, &ws_arg, power, format, &mut diags),
         Command::Whatif(w) => whatif::exec_whatif(&ws, &ws_arg, w, &mut diags),
         Command::Completions(_) => unreachable!(),
     };

@@ -266,6 +266,7 @@ pub fn prescan(args: &[OsString]) -> PreScan {
         "path",
         "inspect",
         "report",
+        "power",
         "whatif",
         "completions",
     ];
@@ -344,6 +345,18 @@ pub fn prescan(args: &[OsString]) -> PreScan {
                 | "--max-limit-rows"
                 | "--require-wire-model"
                 | "--target-margin"
+                | "--lib"
+                | "--vcd"
+                | "--vcd-scope"
+                | "--vcd-start"
+                | "--vcd-end"
+                | "--saif"
+                | "--input-activity"
+                | "--input-duty"
+                | "--net-activity"
+                | "--pin-activity"
+                | "--out-rbin"
+                | "--top-instances"
         ) {
             i += 2;
             continue;
@@ -433,6 +446,8 @@ pub enum Command {
     Inspect(InspectArgs),
     /// Render timing reports from `sta.rbin`.
     Report(ReportArgs),
+    /// Estimate static and dynamic power from a workspace revision.
+    Power(PowerArgs),
     /// Evaluate candidate netlist edits on a revision, read-only (`rusteda.edits.v1`).
     Whatif(WhatifArgs),
     /// Print shell completion script to stdout.
@@ -448,6 +463,7 @@ impl Command {
             Self::Path(_) => "ruststa path",
             Self::Inspect(_) => "ruststa inspect",
             Self::Report(_) => "ruststa report",
+            Self::Power(_) => "ruststa power",
             Self::Whatif(_) => "ruststa whatif",
             Self::Completions(_) => "ruststa completions",
         }
@@ -786,6 +802,70 @@ pub struct ReportArgs {
     /// Print full precision values without rounding in text mode.
     #[arg(long = "exact")]
     pub exact: bool,
+}
+
+/// Arguments for `ruststa power`.
+#[derive(Debug, Clone, Args)]
+pub struct PowerArgs {
+    /// Revision to analyze (`rev<N>` or `HEAD`).
+    #[arg(long, default_value = "HEAD", value_name = "REV")]
+    pub rev: String,
+
+    /// Liberty corner to analyze. The default covers every corner.
+    #[arg(long, value_name = "NAME")]
+    pub corner: Option<String>,
+
+    /// Raw Liberty supplement, matched by library name. Repeat for multiple libraries.
+    #[arg(long, value_name = "PATH")]
+    pub lib: Vec<PathBuf>,
+
+    /// VCD waveform to measure.
+    #[arg(long, value_name = "PATH", conflicts_with = "saif")]
+    pub vcd: Option<PathBuf>,
+
+    /// Slash-separated path to the design in the VCD, for example tb/dut.
+    #[arg(long, requires = "vcd", value_name = "PREFIX")]
+    pub vcd_scope: Option<String>,
+
+    /// First VCD timestamp tick to measure.
+    #[arg(long, requires = "vcd", default_value_t = 0, value_name = "TICK")]
+    pub vcd_start: u64,
+
+    /// Last VCD timestamp tick to measure. Defaults to the end of the dump.
+    #[arg(long, requires = "vcd", value_name = "TICK")]
+    pub vcd_end: Option<u64>,
+
+    /// SAIF activity file to measure.
+    #[arg(long, value_name = "PATH")]
+    pub saif: Option<PathBuf>,
+
+    /// Default primary input transitions per cycle of the fastest clock.
+    #[arg(long, default_value_t = 0.1)]
+    pub input_activity: f64,
+
+    /// Default fraction of time a primary input is high, from 0 to 1.
+    #[arg(long, default_value_t = 0.5)]
+    pub input_duty: f64,
+
+    /// Override a net's activity. Give its name, transitions per second, and duty.
+    #[arg(long, value_name = "NAME,HZ,DUTY")]
+    pub net_activity: Vec<String>,
+
+    /// Override a pin's activity. Give its canonical instance/pin or port name, rate in Hz, and duty.
+    #[arg(long, value_name = "NAME,HZ,DUTY")]
+    pub pin_activity: Vec<String>,
+
+    /// Write every analyzed corner and instance to a binary power table.
+    #[arg(long, value_name = "PATH")]
+    pub out_rbin: Option<PathBuf>,
+
+    /// Include inclusive totals for named hierarchical instances.
+    #[arg(long)]
+    pub hierarchy: bool,
+
+    /// Limit displayed instances to the N highest-power rows per corner.
+    #[arg(long, value_name = "N")]
+    pub top_instances: Option<usize>,
 }
 
 /// Arguments for `ruststa whatif` (`STA-REQ-0620` to `STA-REQ-0628`).

@@ -1,0 +1,84 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: 2026 RustSTA contributors
+ */
+library (power_fixture) {
+  delay_model : table_lookup;
+  time_unit : "1ns";
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  capacitive_load_unit (1, pf);
+  leakage_power_unit : "1nW";
+  nom_voltage : 2;
+  voltage_map (VDD, 2);
+
+  power_lut_template (slew_cap) {
+    variable_1 : input_transition_time;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0, 1");
+    index_2 ("0, 1");
+  }
+
+  cell (BUF) {
+    area : 1;
+    cell_leakage_power : 100;
+    leakage_power () { when : "!A"; value : 10; }
+    leakage_power () { when : "A"; value : 30; }
+    pg_pin (VDD) { pg_type : primary_power; voltage_name : VDD; }
+
+    pin (A) { direction : input; capacitance : 0.01; }
+
+    pin (Y) {
+      direction : output;
+      function : "A";
+      related_power_pin : VDD;
+      timing () {
+        related_pin : "A";
+        timing_sense : positive_unate;
+        cell_rise (scalar) { values ("0.10"); }
+        cell_fall (scalar) { values ("0.10"); }
+        rise_transition (scalar) { values ("0.10"); }
+        fall_transition (scalar) { values ("0.10"); }
+      }
+      internal_power () {
+        related_pin : "A";
+        related_pg_pin : "VDD";
+        rise_power (slew_cap) { values ("1, 2", "2, 3"); }
+        fall_power (slew_cap) { values ("3, 4", "4, 5"); }
+      }
+    }
+  }
+
+  cell (FF) {
+    area : 2;
+    cell_leakage_power : 5;
+    ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; }
+
+    pin (CK) {
+      direction : input;
+      clock : true;
+      capacitance : 0.02;
+      internal_power () { power (scalar) { values ("4"); } }
+    }
+    pin (D) { direction : input; capacitance : 0.01; }
+
+    pin (Q) {
+      direction : output;
+      function : "IQ";
+      timing () {
+        timing_type : rising_edge;
+        related_pin : "CK";
+        timing_sense : non_unate;
+        cell_rise (scalar) { values ("0.10"); }
+        cell_fall (scalar) { values ("0.10"); }
+        rise_transition (scalar) { values ("0.10"); }
+        fall_transition (scalar) { values ("0.10"); }
+      }
+      internal_power () {
+        related_pin : "CK";
+        rise_power (scalar) { values ("2"); }
+        fall_power (scalar) { values ("2"); }
+      }
+    }
+  }
+}
