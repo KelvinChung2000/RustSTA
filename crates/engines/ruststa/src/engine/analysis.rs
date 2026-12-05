@@ -565,6 +565,31 @@ impl<'a> EngineAnalysis<'a> {
         propagation: Propagation<'_>,
         keep_lowered: impl Into<KeepLowered>,
     ) -> Result<(Self, PropagationRecord), Vec<Diag>> {
+        Self::analyze_with_shared_libs(
+            netlist,
+            corners,
+            timing_libs.map(|libs| libs.into_iter().map(Arc::new).collect()),
+            constraints,
+            options,
+            ctx,
+            propagation,
+            keep_lowered,
+        )
+    }
+
+    /// Like [`Self::analyze_with`], reusing already-shared `Arc<TimingLib>` views without
+    /// deep-cloning compiled Liberty tables between incremental updates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn analyze_with_shared_libs(
+        netlist: &'a FrozenNetlist<'a>,
+        corners: &[CornerLibs<'_>],
+        timing_libs: Option<Vec<Arc<TimingLib>>>,
+        constraints: CompiledConstraints,
+        options: &AnalysisOptions,
+        ctx: Ctx<'_>,
+        propagation: Propagation<'_>,
+        keep_lowered: impl Into<KeepLowered>,
+    ) -> Result<(Self, PropagationRecord), Vec<Diag>> {
         let keep_lowered = keep_lowered.into();
         if corners.is_empty() {
             return Err(vec![Diag::error(
@@ -975,7 +1000,7 @@ fn build_shared_and_libs<'a>(
     corners: &[CornerLibs<'_>],
     pvt_corners: &[CornerLibs<'_>],
     pvt_indices: &[usize],
-    timing_libs: Option<Vec<TimingLib>>,
+    timing_libs: Option<Vec<Arc<TimingLib>>>,
     constraints: &CompiledConstraints,
     options: &AnalysisOptions,
     ctx: Ctx<'_>,
@@ -990,18 +1015,33 @@ fn build_shared_and_libs<'a>(
     Vec<Diag>,
 > {
     let clock = PhaseClock::start(ctx, "compile_libraries");
-    let mut timing_libs = match timing_libs {
-        Some(libs) if libs.len() == pvt_corners.len() => libs,
+    let compiled: Vec<Arc<TimingLib>> = match timing_libs {
+        Some(libs) if libs.len() == pvt_corners.len() => {
+            if options.ccs_libs.is_empty() && options.ccs_corner_libs.is_empty() {
+                libs
+            } else {
+                let mut owned: Vec<TimingLib> = libs
+                    .into_iter()
+                    .map(|lib| Arc::try_unwrap(lib).unwrap_or_else(|shared| (*shared).clone()))
+                    .collect();
+                crate::engine::delay::ccs::attach_libraries(&mut owned, options)
+                    .map_err(|d| vec![d])?;
+                owned.into_iter().map(Arc::new).collect()
+            }
+        }
         Some(_) => {
             return Err(vec![Diag::error(
                 "T0005",
                 "one compiled library view per corner is required",
             )]);
         }
-        None => compile_corner_libs(pvt_corners).map_err(|d| vec![d])?,
+        None => {
+            let mut owned = compile_corner_libs(pvt_corners).map_err(|d| vec![d])?;
+            crate::engine::delay::ccs::attach_libraries(&mut owned, options)
+                .map_err(|d| vec![d])?;
+            owned.into_iter().map(Arc::new).collect()
+        }
     };
-    crate::engine::delay::ccs::attach_libraries(&mut timing_libs, options).map_err(|d| vec![d])?;
-    let compiled: Vec<_> = timing_libs.into_iter().map(Arc::new).collect();
     let timing_libs = pvt_indices
         .iter()
         .map(|&i| Arc::clone(&compiled[i]))

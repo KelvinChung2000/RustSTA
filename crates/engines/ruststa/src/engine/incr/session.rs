@@ -33,7 +33,6 @@ use crate::engine::analysis::{
 use crate::engine::graph::TimingGraph;
 use crate::engine::input::NetlistView;
 use crate::engine::input::constr::{CompiledConstraints, CornerLibs};
-use crate::engine::input::libview::TimingLib;
 use crate::engine::prop::lower::LoweredCorner;
 use crate::engine::scope::{AnalysisScope, ScopeCompleteness, StaStatusValue, StaSummary};
 use crate::engine::store::from_analysis::{StoreInput, build_store};
@@ -492,14 +491,13 @@ impl TimingSession {
             .collect();
         let compiled = CompiledConstraints::compile(&self.sdc, &frozen, &corner_refs)
             .map_err(|e| SessionError::Diag(e.diags))?;
-        let timing_libs: Option<Vec<TimingLib>> =
-            self.options.analysis.scenarios.is_empty().then(|| {
-                self.state
-                    .corners
-                    .iter()
-                    .map(|c| c.lib.as_ref().clone())
-                    .collect()
-            });
+        let timing_libs = self.options.analysis.scenarios.is_empty().then(|| {
+            self.state
+                .corners
+                .iter()
+                .map(|c| std::sync::Arc::clone(&c.lib))
+                .collect()
+        });
         let prior = PriorAnalysis {
             graph: &self.state.graph,
             corners: self
@@ -513,7 +511,7 @@ impl TimingSession {
                 })
                 .collect(),
         };
-        let (analysis, record) = EngineAnalysis::analyze_with(
+        let (analysis, record) = EngineAnalysis::analyze_with_shared_libs(
             &frozen,
             &corner_refs,
             timing_libs,
