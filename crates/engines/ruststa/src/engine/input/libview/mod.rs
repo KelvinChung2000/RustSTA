@@ -82,6 +82,8 @@ pub struct PropArc {
     pub to: usize,
     /// Propagation arc kind.
     pub kind: PropArcKind,
+    pub(crate) timing_type: String,
+    pub(crate) when: Option<Func>,
     /// Timing sense (`positive_unate`, `negative_unate`, or `non_unate`).
     pub sense: Sense,
     /// Delay lookup tables `[cell_rise, cell_fall]` indexed by output [`Tr`].
@@ -332,6 +334,7 @@ impl TimingCell {
 /// Per-corner compiled library view (`STA-REQ-0010`..`STA-REQ-0016`).
 #[derive(Debug, Clone)]
 pub struct TimingLib {
+    pub(crate) ccs: Option<std::sync::Arc<crate::engine::delay::ccs::CcsModels>>,
     /// Corner name.
     pub corner: String,
     /// Cells in definition order.
@@ -439,6 +442,7 @@ impl TimingLib {
         }
 
         let mut view = Self {
+            ccs: None,
             corner: corner.clone(),
             cells: Vec::new(),
             by_name: FxHashMap::default(),
@@ -986,6 +990,12 @@ fn compile_arc(
         from,
         to,
         kind,
+        timing_type: if a.timing_type.is_empty() {
+            "combinational".into()
+        } else {
+            a.timing_type.clone()
+        },
+        when: a.when.clone(),
         sense,
         delay,
         slew,

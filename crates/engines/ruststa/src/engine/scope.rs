@@ -109,11 +109,11 @@ pub struct AnalysisScope {
     pub wire_model: String,
     /// Clock model: `"ideal"`, `"propagated"`, or `"mixed"`.
     pub clock_model: String,
-    /// CPPR mode: `"none"` or `"exact"`.
+    /// CPPR mode: `"off"` or `"exact"`.
     pub cppr: String,
     /// POCV mode: `"none"`.
     pub pocv: String,
-    /// Crosstalk mode: `"none"`.
+    /// Crosstalk mode: `"none"` or `"miller"`.
     pub crosstalk: String,
     /// Counts of exceptions applied.
     pub exceptions_applied: ScopeExceptions,
@@ -127,7 +127,7 @@ impl Default for AnalysisScope {
             corners: Vec::new(),
             wire_model: "zero".into(),
             clock_model: "ideal".into(),
-            cppr: "none".into(),
+            cppr: "off".into(),
             pocv: "none".into(),
             crosstalk: "none".into(),
             exceptions_applied: ScopeExceptions::default(),

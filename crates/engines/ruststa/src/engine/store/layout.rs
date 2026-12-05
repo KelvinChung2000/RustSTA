@@ -865,6 +865,13 @@ pub struct ScopeReport {
     pub wire_model: String,
     pub clock_model: String,
     pub cppr: String,
+    /// Explicit scenario inputs, omitted for legacy one-to-one corners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<crate::engine::analysis::ScenarioSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupling: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_calculator: Option<String>,
     pub backend: String,
     pub precision: StorePrecision,
     pub store_mode: StoreMode,

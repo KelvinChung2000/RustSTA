@@ -196,6 +196,8 @@ pub struct LoweredCorner<'a> {
     pub drives: Vec<[Option<(f64, f64)>; 4]>,
     /// The driver waveforms of the start transitions at sequential outputs (`STA-REQ-0729`).
     pub start_drives: FxHashMap<NodeId, [Option<(f64, f64)>; 4]>,
+    /// CCS waveforms of sequential startpoints, keyed by output pin and lane.
+    pub start_ccs_drives: FxHashMap<NodeId, [Option<crate::engine::delay::ccs::CcsDrive>; 4]>,
     /// The tag map of the incoming arcs that carry only their output transition (an empty record
     /// range, so that no arrival passes them), or [`NONE`] without any such arc: the arcs and
     /// launches that logic values disable, and the library transitions that a sense refinement
@@ -324,6 +326,7 @@ impl<'a> LoweredCorner<'a> {
         }
         self.drives = Vec::new();
         self.start_drives = FxHashMap::default();
+        self.start_ccs_drives = FxHashMap::default();
         self.starts = StartRows::default();
         self.csr_arc_to_graph_arc = Vec::new();
         self.graph_arc_to_csr_arc = Vec::new();
@@ -559,6 +562,7 @@ impl<'a> LoweredCorner<'a> {
             arc_delays: Vec::new(),
             drives: Vec::new(),
             start_drives: FxHashMap::default(),
+            start_ccs_drives: FxHashMap::default(),
             slew_only_map,
             pruned,
             lower_s,

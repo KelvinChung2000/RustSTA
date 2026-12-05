@@ -136,7 +136,9 @@ pub fn verify_sta_store(
     let mut max_abs_diff = 0.0f64;
 
     let wants_independent = matches!(method, CheckMethod::Independent | CheckMethod::Both);
-    let extracted = base_rev.has_table("parasitics") || scope_rep.clock_model != "ideal";
+    let extracted = base_rev.has_table("parasitics")
+        || scope_rep.wire_model == "spef_rc"
+        || scope_rep.clock_model != "ideal";
     let run_independent = wants_independent && !extracted;
     if wants_independent && extracted {
         undecided_reasons.push("independent checker does not yet support extracted RC or propagated clocks; use full recomputation and external RC differential validation".into());
@@ -323,6 +325,7 @@ pub fn verify_sta_store(
             pulse_rules: ruststa::engine::limits::PulseRules::default(),
             clock_limits: ruststa::engine::limits::ClockLimitScope::default(),
             concurrent_corners: false,
+            inputs: Default::default(),
         };
         let mut full_diags = Vec::new();
         let fresh_data = run_sta_on_revision(ws, base_rev, &opts, &mut full_diags)?.store;

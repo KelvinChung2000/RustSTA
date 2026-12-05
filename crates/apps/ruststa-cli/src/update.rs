@@ -467,6 +467,7 @@ pub fn exec_update(
         pulse_rules: crate::args::pulse_rules(args.pulse_groups, args.pulse_pins),
         clock_limits: crate::args::clock_limits(args.clock_limits),
         concurrent_corners: false,
+        inputs: Default::default(),
     };
 
     let step_res = (|| {

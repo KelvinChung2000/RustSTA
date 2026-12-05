@@ -5,7 +5,7 @@
 
 mod activity;
 mod calc;
-mod lib_extra;
+pub(crate) mod lib_extra;
 mod logic;
 pub mod rbin;
 pub mod saif;

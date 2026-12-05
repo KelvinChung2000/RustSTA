@@ -155,6 +155,8 @@ pub struct ExplicitUnits {
 /// `set_clock_uncertainty`; `STA-REQ-0021`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledClock {
+    /// Whether this waveform is derived from another clock.
+    pub generated: bool,
     /// Explicit set/unset_propagated_clock selection (STA-REQ-0710).
     pub propagated: bool,
     /// Dense clock identifier (`ClockId(0..)`).
@@ -657,6 +659,8 @@ pub struct CompiledConstraints {
     pub wire_load: WireLoadConfig,
     /// Defined clocks in [`ClockId`] order.
     pub clocks: Vec<CompiledClock>,
+    /// Source paths of the derived clock waveforms.
+    pub generated_clocks: crate::engine::prop::clocks::generated::GeneratedClocks,
     /// Clock group relationships (`set_clock_groups`).
     pub clock_groups: Vec<CompiledClockGroups>,
     /// Inter-clock uncertainties (`set_clock_uncertainty -from ... -to ...`).

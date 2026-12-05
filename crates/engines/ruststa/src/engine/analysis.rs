@@ -40,12 +40,12 @@ use crate::engine::prop::backward::BackwardPass;
 use crate::engine::prop::checks::evaluate_all_checks;
 use crate::engine::prop::clocks::ClockModel;
 use crate::engine::prop::clocks::ideal::IdealClockModel;
-use crate::engine::prop::cppr::NoCppr;
+use crate::engine::prop::cppr::{CpprMode, ExactCppr};
 use crate::engine::prop::endpoints::{CornerEndpoints, EndpointRecord};
 use crate::engine::prop::exceptions::ExceptionContext;
 use crate::engine::prop::gating::{ClockGatingSite, discover_gating_sites};
 use crate::engine::prop::latch::{
-    LatchSlewTables, add_latch_gq_slew_tables, build_latch_tag_maps, lower_corner_with_derates,
+    LatchSlewTables, add_latch_gq_slew_tables, build_latch_tag_maps, lower_corner_with_models,
 };
 use crate::engine::prop::lower::{
     self, ArcTagMaps, BackendKind, LoweredCorner, LoweredResult, NodeOrdered, Precision,
@@ -87,6 +87,48 @@ pub enum WireModelOption {
     WireloadLumped,
 }
 
+/// A named pair of a PVT Liberty corner and an optional extracted interconnect corner.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScenarioSpec {
+    pub name: String,
+    pub pvt_corner: String,
+    pub rc_corner: Option<String>,
+}
+
+/// Limits for supplementary extraction, waveform parsing and numerical SI/CCS work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub max_spef_bytes: u64,
+    pub max_line_bytes: usize,
+    pub max_spef_names: usize,
+    pub max_coupling_records: usize,
+    pub max_si_iterations: usize,
+    pub max_cppr_cache_entries: usize,
+    pub max_ccs_lib_bytes: u64,
+    pub max_ccs_vectors: usize,
+    pub max_ccs_samples: usize,
+    pub max_ccs_steps: usize,
+    pub max_ccs_iterations: usize,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_spef_bytes: 256 << 20,
+            max_line_bytes: 64 << 10,
+            max_spef_names: 2_000_000,
+            max_coupling_records: 1_000_000,
+            max_si_iterations: 6,
+            max_cppr_cache_entries: 65_536,
+            max_ccs_lib_bytes: 512 << 20,
+            max_ccs_vectors: 1_000_000,
+            max_ccs_samples: 16_000_000,
+            max_ccs_steps: 8192,
+            max_ccs_iterations: 12,
+        }
+    }
+}
+
 /// Options controlling [`EngineAnalysis::analyze`] (`STA-REQ-0015`, `STA-REQ-0125`,
 /// `STA-REQ-0400`).
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +142,20 @@ pub struct AnalysisOptions {
     /// Immutable extracted parasitics, each bound to one named corner (STA-REQ-0700,
     /// `STA-REQ-0820`). When it is not empty, every analyzed corner must have its own.
     pub parasitics: Vec<Arc<ParasiticInput>>,
+    /// Explicit scenarios in evaluation order. An empty list selects legacy corners.
+    pub scenarios: Vec<ScenarioSpec>,
+    /// Remove common propagated clock path pessimism.
+    pub cppr: bool,
+    /// Transition matching rule at the common clock pin.
+    pub cppr_mode: CpprMode,
+    /// Recompute extracted delays with switching-window-dependent Miller capacitance.
+    pub crosstalk: bool,
+    /// Optional raw Liberty sources supplementing the read-only NLDM library views.
+    pub ccs_libs: Vec<std::path::PathBuf>,
+    /// Raw CCS inputs selected by PVT, allowing corners to reuse the same Liberty library name.
+    pub ccs_corner_libs: std::collections::BTreeMap<String, Vec<std::path::PathBuf>>,
+    /// Limits applied to supplementary parsers and numerical models.
+    pub resources: ResourceLimits,
     /// Maximum number of propagation tags per corner (`DEFAULT_TAG_BUDGET` by default).
     pub tag_budget: usize,
     /// Maximum estimated bytes of the propagation state of one corner
@@ -132,6 +188,13 @@ impl Default for AnalysisOptions {
             precision: Precision::F64,
             wire_model: WireModelOption::Auto,
             parasitics: Vec::new(),
+            scenarios: Vec::new(),
+            cppr: true,
+            cppr_mode: CpprMode::SameTransition,
+            crosstalk: false,
+            ccs_libs: Vec::new(),
+            ccs_corner_libs: std::collections::BTreeMap::new(),
+            resources: ResourceLimits::default(),
             tag_budget: DEFAULT_TAG_BUDGET,
             max_state_bytes: DEFAULT_MAX_STATE_BYTES,
             max_limit_rows: DEFAULT_MAX_LIMIT_ROWS,
@@ -146,11 +209,25 @@ impl AnalysisOptions {
     /// The extracted parasitics of `corner`: `None` without parasitics, an error `T0070` when the
     /// parasitics are bound to other corners only (`STA-REQ-0820`).
     pub fn parasitics_for(&self, corner: &str) -> Result<Option<&Arc<ParasiticInput>>, Diag> {
-        if self.parasitics.is_empty() {
-            return Ok(None);
-        }
-        if let Some(p) = self.parasitics.iter().find(|p| p.corner == corner) {
+        let rc = if let Some(spec) = self.scenarios.iter().find(|spec| spec.name == corner) {
+            let Some(name) = spec.rc_corner.as_deref() else {
+                return Ok(None);
+            };
+            name
+        } else {
+            if self.parasitics.is_empty() {
+                return Ok(None);
+            }
+            corner
+        };
+        if let Some(p) = self.parasitics.iter().find(|p| p.corner == rc) {
             return Ok(Some(p));
+        }
+        if !self.scenarios.is_empty() {
+            return Err(Diag::error(
+                "T0070",
+                format!("scenario '{corner}' requires extracted RC corner '{rc}'"),
+            ));
         }
         let bound: Vec<&str> = self.parasitics.iter().map(|p| p.corner.as_str()).collect();
         Err(Diag::error(
@@ -162,6 +239,52 @@ impl AnalysisOptions {
                 bound.join(",")
             ),
         ))
+    }
+
+    pub(crate) fn scenario_corners<'c>(
+        &'c self,
+        pvt: &[CornerLibs<'c>],
+    ) -> Result<Vec<(CornerLibs<'c>, usize)>, Diag> {
+        if self.scenarios.is_empty() {
+            return Ok(pvt
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (CornerLibs::new(c.name, c.libs), i))
+                .collect());
+        }
+        if self.scenarios.len() > 64 {
+            return Err(Diag::error(
+                "T0080",
+                "analysis supports at most 64 scenarios",
+            ));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        self.scenarios
+            .iter()
+            .map(|spec| {
+                if spec.name.is_empty() || !names.insert(&spec.name) {
+                    return Err(Diag::error(
+                        "T0080",
+                        format!("empty or repeated scenario name '{}'", spec.name),
+                    ));
+                }
+                let (index, corner) = pvt
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.name == spec.pvt_corner)
+                    .ok_or_else(|| {
+                        Diag::error(
+                            "T0080",
+                            format!(
+                                "scenario '{}' uses unknown PVT corner '{}'",
+                                spec.name, spec.pvt_corner
+                            ),
+                        )
+                    })?;
+                self.parasitics_for(&spec.name)?;
+                Ok((CornerLibs::new(&spec.name, corner.libs), index))
+            })
+            .collect()
     }
 
     /// Returns default options with [`WireModelOption::Ideal`].
@@ -251,7 +374,13 @@ pub struct CornerAnalysis {
     /// Corner name.
     pub corner_name: String,
     /// Compiled library view of this corner.
-    pub lib: TimingLib,
+    pub lib: Arc<TimingLib>,
+    /// Explicit PVT and RC selection for this result, when scenarios are used.
+    pub scenario: Option<ScenarioSpec>,
+    /// Whether common path pessimism removal was enabled for this corner.
+    pub cppr_enabled: bool,
+    /// Per-victim SI report, ordered by canonical net name.
+    pub crosstalk: Vec<crate::engine::delay::crosstalk::CrosstalkReport>,
     /// Active wire model resolved for this corner (`Ideal` or `WireloadLumped`).
     pub wire_model: ResolvedWireModel,
     /// Per-net capacitive loads (`pin_loads`, `driver_loads`, `totals`).
@@ -451,10 +580,23 @@ impl<'a> EngineAnalysis<'a> {
             return Err(constraints.diags);
         }
 
+        let planned = options.scenario_corners(corners).map_err(|d| vec![d])?;
+        let (scenario_corners, pvt_indices): (Vec<_>, Vec<_>) = planned.into_iter().unzip();
+        let pvt_corners = corners;
+        let corners = &scenario_corners;
         // Overlap GPU kernel pre-warming with shared netlist/graph/library setup (`STA-REQ-0408`).
         let (setup_res, prewarm_res) =
             lower::with_prewarm(options.backend, options.precision, || {
-                build_shared_and_libs(netlist, corners, timing_libs, &constraints, ctx)
+                build_shared_and_libs(
+                    netlist,
+                    corners,
+                    pvt_corners,
+                    &pvt_indices,
+                    timing_libs,
+                    &constraints,
+                    options,
+                    ctx,
+                )
             });
         let (netview, graph, timing_libs, constant, mut all_diags) = setup_res?;
         if let Err(err) = prewarm_res {
@@ -477,7 +619,7 @@ impl<'a> EngineAnalysis<'a> {
         // run at once), so that a parsed extraction shared by the corners, or released once
         // bound, is not kept while the first corners are analyzed. Each corner's result,
         // including an error, is taken where the corner-by-corner loop would compute it.
-        let wire = |(cl, tlib): (&CornerLibs<'_>, &TimingLib)| {
+        let wire = |(cl, tlib): (&CornerLibs<'_>, &Arc<TimingLib>)| {
             Some(wire_corner(
                 cl.name,
                 cl.libs,
@@ -501,6 +643,9 @@ impl<'a> EngineAnalysis<'a> {
                 } else {
                     corners.iter().zip(&timing_libs).map(wire).collect()
                 };
+                for input in &options.parasitics {
+                    input.bound();
+                }
                 clock.finish();
                 wired
             } else {
@@ -828,30 +973,39 @@ impl<'c> PhaseClock<'c> {
 fn build_shared_and_libs<'a>(
     netlist: &'a FrozenNetlist<'a>,
     corners: &[CornerLibs<'_>],
+    pvt_corners: &[CornerLibs<'_>],
+    pvt_indices: &[usize],
     timing_libs: Option<Vec<TimingLib>>,
     constraints: &CompiledConstraints,
+    options: &AnalysisOptions,
     ctx: Ctx<'_>,
 ) -> Result<
     (
         NetlistView<'a>,
         TimingGraph,
-        Vec<TimingLib>,
+        Vec<Arc<TimingLib>>,
         Vec<bool>,
         Vec<Diag>,
     ),
     Vec<Diag>,
 > {
     let clock = PhaseClock::start(ctx, "compile_libraries");
-    let timing_libs = match timing_libs {
-        Some(libs) if libs.len() == corners.len() => libs,
+    let mut timing_libs = match timing_libs {
+        Some(libs) if libs.len() == pvt_corners.len() => libs,
         Some(_) => {
             return Err(vec![Diag::error(
                 "T0005",
                 "one compiled library view per corner is required",
             )]);
         }
-        None => compile_corner_libs(corners).map_err(|d| vec![d])?,
+        None => compile_corner_libs(pvt_corners).map_err(|d| vec![d])?,
     };
+    crate::engine::delay::ccs::attach_libraries(&mut timing_libs, options).map_err(|d| vec![d])?;
+    let compiled: Vec<_> = timing_libs.into_iter().map(Arc::new).collect();
+    let timing_libs = pvt_indices
+        .iter()
+        .map(|&i| Arc::clone(&compiled[i]))
+        .collect();
     clock.finish();
 
     let clock = PhaseClock::start(ctx, "netlist_view");
@@ -956,9 +1110,14 @@ fn assemble_analysis<'a>(
         corners: corner_names,
         wire_model: wire_scope.wire_model.to_string(),
         clock_model: first.clock_model.scope_name().to_string(),
-        cppr: "none".to_string(),
+        cppr: if first.cppr_enabled { "exact" } else { "off" }.to_string(),
         pocv: "none".to_string(),
-        crosstalk: "none".to_string(),
+        crosstalk: if corners.iter().any(|c| !c.crosstalk.is_empty()) {
+            "miller"
+        } else {
+            "none"
+        }
+        .to_string(),
         exceptions_applied: count_applied_exceptions(&constraints),
         completeness,
     };

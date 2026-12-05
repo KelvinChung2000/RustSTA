@@ -4,7 +4,8 @@
 //! Setup and hold relations between launching and capturing clock edges (owner: E5).
 //!
 //! Engine section C. Relations are computed in integer femtoseconds over the common period of the
-//! two clocks: the setup relation is the smallest distance from a launching edge to the next
+//! two clocks, with a fractional grid for generated ratios such as a divide by three. The setup
+//! relation is the smallest distance from a launching edge to the next
 //! capturing edge after it, the hold relation the largest distance from a launching edge to the
 //! last capturing edge at or before it.
 
@@ -61,7 +62,7 @@ pub fn common_period_fs(
     }
     let g = gcd(tl, tc);
     let lcm = (tl / g).saturating_mul(tc);
-    if lcm > MAX_COMMON_PERIOD_CYCLES * tl.max(tc) {
+    if lcm > MAX_COMMON_PERIOD_CYCLES.saturating_mul(tl.max(tc)) {
         return Err(Diag::error(
             "T0021",
             format!(
@@ -73,6 +74,54 @@ pub fn common_period_fs(
     Ok((tl, tc, lcm))
 }
 
+/// Edge differences occupy a lattice with spacing gcd(T_L, T_C). Preserve the fractional
+/// spacing of generated clock ratios before quantizing legacy clocks to femtoseconds.
+fn generated_phase(
+    launch: &CompiledClock,
+    e_l: Tr,
+    capture: &CompiledClock,
+    e_c: Tr,
+) -> Option<(f64, f64)> {
+    if !launch.generated && !capture.generated {
+        return None;
+    }
+    let small = launch.period_ns.min(capture.period_ns);
+    let large = launch.period_ns.max(capture.period_ns);
+    if !small.is_finite() || !large.is_finite() || small <= 0.0 {
+        return None;
+    }
+    let offset = capture.waveform_ns[e_c.index()] - launch.waveform_ns[e_l.index()];
+    for cycles in 1..=MAX_COMMON_PERIOD_CYCLES {
+        let span = large * cycles as f64;
+        let small_cycles = (span / small).round();
+        if (span - small_cycles * small).abs() <= 8.0 * f64::EPSILON * span {
+            let spacing = small / cycles as f64;
+            let phase = offset.rem_euclid(spacing);
+            let eps = 8.0 * f64::EPSILON * offset.abs().max(spacing);
+            let phase = if phase.min(spacing - phase) <= eps {
+                0.0
+            } else {
+                phase
+            };
+            return Some((phase, spacing));
+        }
+    }
+    None
+}
+
+fn integer_phase(
+    launch: &CompiledClock,
+    e_l: Tr,
+    capture: &CompiledClock,
+    e_c: Tr,
+) -> Result<(i128, i128), Diag> {
+    let (tl, tc, _) = common_period_fs(launch, capture)?;
+    let spacing = gcd(tl, tc);
+    let el = ns_to_fs(launch.waveform_ns[e_l.index()]).rem_euclid(spacing);
+    let ec = ns_to_fs(capture.waveform_ns[e_c.index()]).rem_euclid(spacing);
+    Ok(((ec - el).rem_euclid(spacing), spacing))
+}
+
 /// Setup relation `D_s(L, e_L, C, e_C) > 0` in ns (`STA-REQ-0220`): the smallest strictly positive
 /// distance `c_m - l_k > 0` from a launching edge `e_L` of `launch` to a capturing edge `e_C` of
 /// `capture` over `[0, lcm(T_L, T_C))`.
@@ -82,19 +131,11 @@ pub fn setup_relation(
     capture: &CompiledClock,
     e_c: Tr,
 ) -> Result<f64, Diag> {
-    let (tl, tc, lcm) = common_period_fs(launch, capture)?;
-    let el_t = ns_to_fs(launch.waveform_ns[e_l.index()]);
-    let ec_t = ns_to_fs(capture.waveform_ns[e_c.index()]);
-    let mut best = i128::MAX;
-    let mut i = 0i128;
-    while i * tl < lcm {
-        let l_k = el_t + i * tl;
-        let k0 = (l_k - ec_t).div_euclid(tc) + 1;
-        let c_m = ec_t + k0 * tc;
-        best = best.min(c_m - l_k);
-        i += 1;
+    if let Some((phase, spacing)) = generated_phase(launch, e_l, capture, e_c) {
+        return Ok(if phase == 0.0 { spacing } else { phase });
     }
-    Ok(fs_to_ns(best))
+    let (phase, spacing) = integer_phase(launch, e_l, capture, e_c)?;
+    Ok(fs_to_ns(if phase == 0 { spacing } else { phase }))
 }
 
 /// Hold relation `D_h(L, e_L, C, e_C) <= 0` in ns (`STA-REQ-0220`): the largest non-positive
@@ -106,19 +147,11 @@ pub fn hold_relation(
     capture: &CompiledClock,
     e_c: Tr,
 ) -> Result<f64, Diag> {
-    let (tl, tc, lcm) = common_period_fs(launch, capture)?;
-    let el_t = ns_to_fs(launch.waveform_ns[e_l.index()]);
-    let ec_t = ns_to_fs(capture.waveform_ns[e_c.index()]);
-    let mut best = i128::MIN;
-    let mut i = 0i128;
-    while i * tl < lcm {
-        let l_k = el_t + i * tl;
-        let k0 = (l_k - ec_t).div_euclid(tc);
-        let c_m = ec_t + k0 * tc;
-        best = best.max(c_m - l_k);
-        i += 1;
+    if let Some((phase, spacing)) = generated_phase(launch, e_l, capture, e_c) {
+        return Ok(if phase == 0.0 { 0.0 } else { phase - spacing });
     }
-    Ok(fs_to_ns(best))
+    let (phase, spacing) = integer_phase(launch, e_l, capture, e_c)?;
+    Ok(fs_to_ns(if phase == 0 { 0 } else { phase - spacing }))
 }
 
 /// Smallest non-negative difference `c_m - l_k >= 0` in ns from `e_L` of `launch` to `e_C` of
@@ -129,28 +162,26 @@ pub fn non_negative_relation(
     capture: &CompiledClock,
     e_c: Tr,
 ) -> Result<f64, Diag> {
-    let (tl, tc, lcm) = common_period_fs(launch, capture)?;
-    let el_t = ns_to_fs(launch.waveform_ns[e_l.index()]);
-    let ec_t = ns_to_fs(capture.waveform_ns[e_c.index()]);
-    let mut best = i128::MAX;
-    let mut i = 0i128;
-    while i * tl < lcm {
-        let l_k = el_t + i * tl;
-        let mut k0 = (l_k - ec_t).div_euclid(tc);
-        if ec_t + k0 * tc < l_k {
-            k0 += 1;
-        }
-        let c_m = ec_t + k0 * tc;
-        best = best.min(c_m - l_k);
-        i += 1;
+    if let Some((phase, _)) = generated_phase(launch, e_l, capture, e_c) {
+        return Ok(phase);
     }
-    Ok(fs_to_ns(best))
+    let (phase, _) = integer_phase(launch, e_l, capture, e_c)?;
+    Ok(fs_to_ns(phase))
 }
 
 /// Active enable pulse width `W_pulse in (0, T_C]` in ns from opening edge `e_open` to closing
 /// edge `e_close` of `capture` (`STA-REQ-0221`).
 #[must_use]
 pub fn latch_pulse_width(capture: &CompiledClock, e_open: Tr, e_close: Tr) -> f64 {
+    if capture.generated {
+        let offset = capture.waveform_ns[e_close.index()] - capture.waveform_ns[e_open.index()];
+        let width = offset.rem_euclid(capture.period_ns);
+        return if width == 0.0 {
+            capture.period_ns
+        } else {
+            width
+        };
+    }
     let tc = ns_to_fs(capture.period_ns).max(1);
     let t_open = ns_to_fs(capture.waveform_ns[e_open.index()]);
     let t_close = ns_to_fs(capture.waveform_ns[e_close.index()]);
@@ -173,7 +204,11 @@ pub fn latch_window_relations(
 ) -> Result<(f64, f64, f64), Diag> {
     let d_close = setup_relation(launch, e_l, capture, e_close)?;
     let w_pulse = latch_pulse_width(capture, e_open, e_close);
-    let d_open = fs_to_ns(ns_to_fs(d_close) - ns_to_fs(w_pulse));
+    let d_open = if launch.generated || capture.generated {
+        d_close - w_pulse
+    } else {
+        fs_to_ns(ns_to_fs(d_close) - ns_to_fs(w_pulse))
+    };
     Ok((d_open, d_close, w_pulse))
 }
 
@@ -220,6 +255,7 @@ mod tests {
 
     fn dummy_clock(name: &str, period_ns: f64, rise_ns: f64, fall_ns: f64) -> CompiledClock {
         CompiledClock {
+            generated: false,
             propagated: false,
             id: ClockId(0),
             name: name.into(),

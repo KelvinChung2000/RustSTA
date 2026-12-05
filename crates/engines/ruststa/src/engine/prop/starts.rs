@@ -17,6 +17,7 @@ use super::clocks::{ClockModel, source_edges_for_pin_tr};
 use super::exceptions::ExceptionContext;
 use super::lower::{GraphStartBuilder, StartRows};
 use super::tags::TagTable;
+use crate::engine::delay::ccs::CcsDrive;
 use crate::engine::delay::derate::{DelayKind, Derate, PathKind};
 use crate::engine::delay::gate::GateDelay;
 use crate::engine::delay::load::NetLoads;
@@ -53,6 +54,8 @@ pub struct SeededStarts {
     /// `launch_slews`, when that launch drives a pi load outside the lumped regime; the net's
     /// wires follow it (`STA-REQ-0729`).
     pub launch_drives: FxHashMap<NodeId, [Option<(f64, f64)>; 4]>,
+    /// Current-source waveforms at resistive sequential output nets.
+    pub launch_ccs_drives: FxHashMap<NodeId, [Option<CcsDrive>; 4]>,
     /// Per-port resolved driving-cell effects `[tr][an]`.
     pub driving_cells: FxHashMap<NodeId, [[Option<DriveCellEffect>; 2]; 2]>,
 }
@@ -178,12 +181,19 @@ pub fn build_start_rows<D: Derate>(
     // transition as slew-only arcs (`STA-REQ-0117`); a user-disabled one carries nothing.
     let mut launch_slews: FxHashMap<NodeId, [f64; 4]> = FxHashMap::default();
     let mut launch_drives = port_drives(&driving_cells);
+    let mut launch_ccs_drives = FxHashMap::<NodeId, [Option<CcsDrive>; 4]>::default();
+    let generated_roots: rustc_hash::FxHashSet<_> = constraints
+        .clocks
+        .iter()
+        .filter(|clock| clock.generated)
+        .flat_map(|clock| clock.sources.iter().copied())
+        .collect();
     let wins = |an: An, s: f64, old: f64| match an {
         An::Early => s < old,
         An::Late => s > old,
     };
     for (li, l) in graph.launches().iter().enumerate() {
-        if graph.is_launch_disabled(li) {
+        if graph.is_launch_disabled(li) || generated_roots.contains(&l.out_pin) {
             continue;
         }
         let cell_row = netview.frozen().instances[l.inst as usize].cell as usize;
@@ -201,7 +211,7 @@ pub fn build_start_rows<D: Derate>(
                         continue;
                     };
                     for to in Tr::ALL {
-                        let Some((delay, slew, drive)) = launch_value(
+                        let Some(value) = launch_value(
                             netview,
                             lib,
                             net_loads,
@@ -215,6 +225,7 @@ pub fn build_start_rows<D: Derate>(
                         else {
                             continue;
                         };
+                        let (delay, slew) = (value.delay, value.slew);
                         let factor =
                             derate.factor(DelayKind::Cell, PathKind::Data, l.out_pin, an, to);
                         let arr = ck_arr.latency + delay * factor;
@@ -228,7 +239,14 @@ pub fn build_start_rows<D: Derate>(
                         ]);
                         let s_idx = to.index() * 2 + an.index();
                         if wins(an, slew, entry[s_idx]) {
-                            launch_drives.entry(l.out_pin).or_insert([None; 4])[s_idx] = drive;
+                            launch_drives.entry(l.out_pin).or_insert([None; 4])[s_idx] =
+                                value.thevenin;
+                            if let Some(ccs) = value.ccs {
+                                launch_ccs_drives.entry(l.out_pin).or_insert([None; 4])[s_idx] =
+                                    Some(ccs);
+                            } else if let Some(lanes) = launch_ccs_drives.get_mut(&l.out_pin) {
+                                lanes[s_idx] = None;
+                            }
                         }
                         entry[s_idx] = an.merge(slew, entry[s_idx]);
                     }
@@ -269,6 +287,9 @@ pub fn build_start_rows<D: Derate>(
                 let s_idx = to.index() * 2 + an.index();
                 if wins(an, s, entry[s_idx]) {
                     launch_drives.entry(l.out_pin).or_insert([None; 4])[s_idx] = None;
+                    if let Some(lanes) = launch_ccs_drives.get_mut(&l.out_pin) {
+                        lanes[s_idx] = None;
+                    }
                 }
                 entry[s_idx] = an.merge(s, entry[s_idx]);
             }
@@ -279,8 +300,16 @@ pub fn build_start_rows<D: Derate>(
         rows: builder.build(),
         launch_slews,
         launch_drives,
+        launch_ccs_drives,
         driving_cells,
     })
+}
+
+struct LaunchValue {
+    delay: f64,
+    slew: f64,
+    thevenin: Option<(f64, f64)>,
+    ccs: Option<CcsDrive>,
 }
 
 /// The delay, the output transition (`>= 0`) and the driver resistance of the waveform that the
@@ -289,7 +318,7 @@ pub fn build_start_rows<D: Derate>(
 /// when its clock pin has the transition `ck_slew`, at the load of the output's net; `None` when
 /// the arc has no table for `to` (`STA-REQ-0217`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn launch_value(
+fn launch_value(
     netview: &NetlistView<'_>,
     lib: &TimingLib,
     net_loads: &NetLoads,
@@ -299,7 +328,7 @@ pub(crate) fn launch_value(
     to: Tr,
     an: An,
     ck_slew: f64,
-) -> Result<Option<(f64, f64, Option<(f64, f64)>)>, Diag> {
+) -> Result<Option<LaunchValue>, Diag> {
     let prop_arc = lib.arc(global_arc);
     if prop_arc.delay[to.index()] == NO_TABLE && prop_arc.slew[to.index()] == NO_TABLE {
         return Ok(None);
@@ -327,6 +356,23 @@ pub(crate) fn launch_value(
             ),
         )
     };
+    if let DriverLoad::Pi { c_near, c_far, r } = load
+        && let NetTarget::Net(net) = netview.node_net(out_pin)
+    {
+        let pi = rusteda_compute::rc::Pi {
+            near: c_near,
+            far: c_far,
+            resistance: r,
+        };
+        if let Some(timing) = lib.ccs_pi(global_arc, to, ck_slew, pi, Some((netview, net, an)))? {
+            return Ok(Some(LaunchValue {
+                delay: timing.root.delay,
+                slew: timing.root.slew,
+                thevenin: None,
+                ccs: Some(CcsDrive { pi, timing }),
+            }));
+        }
+    }
     let (ds, drive) = lib
         .arc_delay_drive_checked(global_arc, to, ck_slew, load, 0.0)
         .map_err(|e| rejected(e.to_string()))?;
@@ -336,7 +382,12 @@ pub(crate) fn launch_value(
             ds.delay, ds.slew
         )));
     }
-    Ok(Some((ds.delay, ds.slew.max(0.0), drive)))
+    Ok(Some(LaunchValue {
+        delay: ds.delay,
+        slew: ds.slew.max(0.0),
+        thevenin: drive,
+        ccs: None,
+    }))
 }
 
 /// The output transitions `[tr][an]` of launch arc `li` when it is an ideal launch of `graph`:
@@ -376,7 +427,7 @@ pub(crate) fn ideal_launch_transition(
         for an in An::ALL {
             let ck_slew = clock_model.clock_transition(cid, l.edge, an);
             for to in Tr::ALL {
-                if let Some((_, s, _)) = launch_value(
+                if let Some(LaunchValue { slew: s, .. }) = launch_value(
                     netview,
                     lib,
                     net_loads,
@@ -440,7 +491,7 @@ pub(crate) fn launch_transitions(
                         continue;
                     };
                     for to in Tr::ALL {
-                        if let Some((_, s, _)) = launch_value(
+                        if let Some(LaunchValue { slew: s, .. }) = launch_value(
                             netview,
                             lib,
                             net_loads,

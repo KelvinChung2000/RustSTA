@@ -68,36 +68,56 @@ impl ExceptionContext {
         clock_model: &IdealClockModel,
         tags: &mut TagTable,
     ) -> Result<(Self, Vec<Diag>), Diag> {
-        if constraints.exceptions.is_empty() && constraints.clock_groups.is_empty() {
+        let split_launches = clock_model.propagated().is_some_and(|p| p.split_launches);
+        let active = !constraints.exceptions.is_empty() || !constraints.clock_groups.is_empty();
+        if !active && !split_launches {
             return Ok((Self::inactive(), Vec::new()));
         }
-        let table = ExceptionTable::from_compiled(constraints);
-        let diags = unsupported_diagnostics(netview, constraints, &table)?;
-
+        let table = active.then(|| ExceptionTable::from_compiled(constraints));
+        let diags = table.as_ref().map_or(Ok(Vec::new()), |table| {
+            unsupported_diagnostics(netview, constraints, table)
+        })?;
         let mut ctx = Self {
-            table: Some(table),
-            states: ExceptionStateTable::new(),
-            starts: FxHashMap::default(),
+            table,
+            ..Self::inactive()
         };
         for d in &constraints.input_delays {
             let Some(clock) = d.clock else {
                 continue;
             };
             for tr in Tr::ALL {
-                ctx.add_start(tags, d.node, tr, clock, d.clock_edge)?;
+                ctx.add_start(tags, d.node, tr, clock, d.clock_edge, false)?;
             }
         }
-        for (ci, ck) in constraints.clocks.iter().enumerate() {
+        for ck in &constraints.clocks {
             for &src in &ck.sources {
                 for edge in Tr::ALL {
-                    ctx.add_start(tags, src, edge, ClockId(ci as u32), edge)?;
+                    ctx.add_start(
+                        tags,
+                        src,
+                        edge,
+                        ck.id,
+                        edge,
+                        split_launches && ck.propagated,
+                    )?;
                 }
             }
         }
-        for l in graph.launches() {
-            for &(clock, _) in clock_model.pin_clocks(l.clock_pin) {
-                for edge in Tr::ALL {
-                    ctx.add_start(tags, l.clock_pin, l.edge, clock, edge)?;
+        for (i, launch) in graph.launches().iter().enumerate() {
+            if graph.is_launch_disabled(i) {
+                continue;
+            }
+            for &(clock, bits) in clock_model.pin_clocks(launch.clock_pin) {
+                for edge in crate::engine::prop::clocks::source_edges_for_pin_tr(launch.edge, bits)
+                {
+                    ctx.add_start(
+                        tags,
+                        launch.clock_pin,
+                        launch.edge,
+                        clock,
+                        edge,
+                        split_launches && clock_model.is_propagated(clock),
+                    )?;
                 }
             }
         }
@@ -111,18 +131,20 @@ impl ExceptionContext {
         start_tr: Tr,
         clock: ClockId,
         edge: Tr,
+        separate_launch: bool,
     ) -> Result<(), Diag> {
-        let Some(table) = &self.table else {
-            return Ok(());
-        };
         let key = StartLaunchKey {
             start_node: node,
             start_tr,
             launch_clock: Some((clock, edge)),
         };
-        let state = table.match_start(&mut self.states, key);
-        if state != ExceptionState::EMPTY {
-            let tid = tags.intern(Tag::with_exc(clock, edge, ExcStateId(state.0)))?;
+        let state = self.table.as_ref().map_or(ExceptionState::EMPTY, |table| {
+            table.match_start(&mut self.states, key)
+        });
+        if state != ExceptionState::EMPTY || separate_launch {
+            let mut tag = Tag::with_exc(clock, edge, ExcStateId(state.0));
+            tag.launch = separate_launch.then_some((node, start_tr));
+            let tid = tags.intern(tag)?;
             self.starts.insert((node, start_tr, clock, edge), tid);
         }
         Ok(())

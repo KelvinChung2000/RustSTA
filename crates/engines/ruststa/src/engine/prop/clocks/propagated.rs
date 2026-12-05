@@ -3,8 +3,9 @@
 
 //! Bounded per-clock CPU reference propagation (STA-REQ-0710 to STA-REQ-0713).
 //! Reuses the canonical timing CSR/NLDM/RC records; no clock paths are enumerated.
+use super::generated::GeneratedClock;
 use super::ideal::IdealClockModel;
-use super::{ClockArrival, SENSE_BOTH};
+use super::{ClockArrival, clock_roots};
 use crate::engine::{
     analysis::AnalysisOptions,
     delay::{load::NetLoads, wire::WireModel},
@@ -15,6 +16,8 @@ use crate::engine::{
     },
     types::{An, ClockId, NodeId, Tr},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
+use rusteda_compute::timing::{NO_PRED, pred_source};
 use rusteda_core::job::{Ctx, Diag};
 use std::sync::Arc;
 
@@ -23,8 +26,37 @@ use std::sync::Arc;
 pub struct PropagatedClocks {
     values: Vec<Option<ClockRows>>,
     rank: Vec<u32>,
+    order: Vec<NodeId>,
+    pub(crate) has_spread: bool,
+    pub(crate) split_launches: bool,
     all_physical: bool,
 }
+
+/// A propagated waveform edge at a physical clock pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClockPoint {
+    pub clock: ClockId,
+    pub pin: NodeId,
+    pub edge: Tr,
+    pub tr: Tr,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClockStep {
+    pub pin: NodeId,
+    pub tr: Tr,
+    pub latency: f64,
+    pub point: Option<ClockPoint>,
+}
+
+#[derive(Debug, Clone)]
+struct SourcePath {
+    master: Option<ClockPoint>,
+    // Target excluded (it is already a row of the generated clock), ordered back to source.
+    between: Vec<ClockStep>,
+}
+
+type SourcePaths = FxHashMap<(NodeId, Tr, An), SourcePath>;
 
 /// The propagated values of one clock at the pins its arrivals reach, the only ones
 /// [`PropagatedClocks::arrival`] reads: the rows of the level-ordered positions with a present
@@ -34,13 +66,14 @@ pub struct PropagatedClocks {
 struct ClockRows {
     /// The positions with a row, increasing.
     positions: Vec<u32>,
-    /// Row `i` holds the arrivals and transitions of position `positions[i]`; no predecessors.
+    /// Row `i` holds the arrivals, transitions and selected predecessors of position `positions[i]`.
     values: TimingValues,
+    sources: SourcePaths,
 }
 
 impl ClockRows {
     /// The rows of the positions of `full` with a finite arrival of any tag, transition or bound.
-    fn of(full: &TimingValues) -> Self {
+    fn of(full: &TimingValues, sources: SourcePaths, keep_paths: bool) -> Self {
         let per_node = full.ntags as usize * 4;
         let positions: Vec<u32> = (0..full.nodes())
             .filter(|&v| {
@@ -52,10 +85,17 @@ impl ClockRows {
             .collect();
         let mut arr = Vec::with_capacity(positions.len() * per_node);
         let mut slew = Vec::with_capacity(positions.len() * 4);
+        let mut pred = Vec::new();
+        if keep_paths {
+            pred.reserve_exact(positions.len() * per_node);
+        }
         for &v in &positions {
             let v = v as usize;
             arr.extend_from_slice(&full.arr[v * per_node..(v + 1) * per_node]);
             slew.extend_from_slice(&full.slew[v * 4..(v + 1) * 4]);
+            if keep_paths {
+                pred.extend_from_slice(&full.pred[v * per_node..(v + 1) * per_node]);
+            }
         }
         Self {
             positions,
@@ -63,8 +103,9 @@ impl ClockRows {
                 ntags: full.ntags,
                 arr,
                 slew,
-                pred: Vec::new(),
+                pred,
             },
+            sources,
         }
     }
 
@@ -74,6 +115,50 @@ impl ClockRows {
     }
 }
 impl PropagatedClocks {
+    pub(crate) fn path(&self, mut point: ClockPoint, an: An) -> (ClockId, Vec<ClockStep>) {
+        let mut steps = Vec::new();
+        while let Some(rows) = self
+            .values
+            .get(point.clock.index())
+            .and_then(Option::as_ref)
+        {
+            let Some(row) = rows.row(self.rank[point.pin.index()]) else {
+                break;
+            };
+            let Some(arrival) = self.arrival(point.clock, point.edge, point.pin, point.tr, an)
+            else {
+                break;
+            };
+            steps.push(ClockStep {
+                pin: point.pin,
+                tr: point.tr,
+                latency: arrival.latency,
+                point: Some(point),
+            });
+            let predecessor = if rows.values.pred.is_empty() {
+                NO_PRED
+            } else {
+                rows.values
+                    .predecessor(row, point.edge.index(), point.tr.index(), an.index())
+            };
+            if let Some((pos, tr)) = pred_source(predecessor) {
+                point.pin = self.order[pos as usize];
+                point.tr = Tr::ALL[tr];
+            } else if let Some(source) = rows.sources.get(&(point.pin, point.edge, an)) {
+                steps.extend_from_slice(&source.between);
+                let Some(master) = source.master else { break };
+                if master.pin == point.pin && source.between.is_empty() {
+                    steps.pop();
+                }
+                point = master;
+            } else {
+                break;
+            }
+        }
+        steps.reverse();
+        (point.clock, steps)
+    }
+
     pub fn contains(&self, clock: ClockId) -> bool {
         self.values.get(clock.index()).is_some_and(Option::is_some)
     }
@@ -138,15 +223,17 @@ pub fn build_model(
     let state = n
         .saturating_mul(clocks.max(1))
         .saturating_mul(320)
-        .saturating_add(n.saturating_mul(selected).saturating_mul(128))
+        .saturating_add(n.saturating_mul(selected).saturating_mul(192))
         .saturating_add(if selected > 0 {
             n.saturating_mul(320) + e.saturating_mul(192)
         } else {
             0
         })
         .saturating_add(rc);
+    let generated = constraints.generated_clocks.order().len() as u64;
     let work = clocks
         .saturating_add(selected)
+        .saturating_add(2 * generated)
         .saturating_mul(n.saturating_add(e));
     if clocks.saturating_mul(2) > options.tag_budget as u64 {
         crate::engine::prop::tags::TagTable::for_clocks_with_budget(
@@ -167,12 +254,10 @@ pub fn build_model(
         return Ok(model);
     }
     let mut selected_node = vec![false; view.num_nodes()];
-    let mut ambiguous = vec![false; constraints.clocks.len()];
     for (i, selected_here) in selected_node.iter_mut().enumerate() {
-        for &(cid, bits) in model.node_clocks(NodeId(i as u32)) {
+        for &(cid, _) in model.node_clocks(NodeId(i as u32)) {
             if constraints.clocks[cid.index()].propagated {
                 *selected_here = true;
-                ambiguous[cid.index()] |= bits == SENSE_BOTH;
             }
         }
     }
@@ -201,17 +286,11 @@ pub fn build_model(
         {
             diags.push(Diag::warning("T0076",format!("clock {}: propagated network replaces ideal network latency/transition annotations; source driving-cell/input-transition annotations are used",clock.name)));
         }
-        if ambiguous[ci] {
-            return Err(Diag::error(
-                "T0075",
-                "non-unate/reconvergent inversion clock network is unsupported",
-            ));
-        }
         for &src in &clock.sources {
-            if !matches!(view.node_kind(src), NodeKind::PortBit { .. }) {
+            if !clock.generated && !matches!(view.node_kind(src), NodeKind::PortBit { .. }) {
                 return Err(Diag::error(
                     "T0075",
-                    "propagated clock requires a primary-port source; internal clock sources are unsupported",
+                    "a primary propagated clock requires a primary-port source",
                 ));
             }
         }
@@ -246,9 +325,10 @@ pub fn build_model(
     let roots: Vec<NodeId> = constraints
         .clocks
         .iter()
-        .filter(|c| c.propagated && !c.is_virtual())
+        .filter(|c| c.propagated)
         .flat_map(|c| c.sources.iter().copied())
         .collect();
+    let clock_roots = clock_roots(graph, constraints);
     let mut lowered = LoweredCorner::lower_cone(
         view,
         graph,
@@ -261,18 +341,59 @@ pub fn build_model(
     )?;
     lowered.derates = constraints.timing_derate;
     lowered.start_drives = crate::engine::prop::starts::port_drives(&driving_cells);
+    let mut ordered: Vec<ClockId> = constraints
+        .clocks
+        .iter()
+        .filter(|c| !c.generated)
+        .map(|c| c.id)
+        .collect();
+    ordered.extend_from_slice(constraints.generated_clocks.order());
+    let rank: Vec<u32> = (0..view.num_nodes())
+        .map(|i| graph.topo_rank(NodeId(i as u32)))
+        .collect();
+    let original_maps: Vec<_> = lowered.csr.in_arcs.iter().map(|arc| arc.map).collect();
+    let empty_map = (lowered.csr.map_ptr.len() - 1) as u32;
+    lowered
+        .csr
+        .map_ptr
+        .to_mut()
+        .push(lowered.csr.maps.len() as u32);
+
     let mut propagate_all = |launched: &[(NodeId, [[f64; 2]; 2])],
-                             model: &IdealClockModel|
+                             model: &mut IdealClockModel|
      -> Result<Vec<Option<ClockRows>>, Diag> {
-        let mut values = Vec::with_capacity(constraints.clocks.len());
-        for (ci, clock) in constraints.clocks.iter().enumerate() {
-            if !clock.propagated || clock.is_virtual() {
-                values.push(None);
+        let mut values = vec![None; constraints.clocks.len()];
+        for &cid in &ordered {
+            let clock = &constraints.clocks[cid.index()];
+            if clock.is_virtual() {
                 continue;
             }
-            let cid = ClockId(ci as u32);
-            let mut starts = GraphStartBuilder::new(2);
-            let own: rustc_hash::FxHashSet<NodeId> = clock.sources.iter().copied().collect();
+            let generated = constraints.generated_clocks.get(cid);
+            if !clock.propagated {
+                if let Some(generated) = generated {
+                    for edge in Tr::ALL {
+                        for an in An::ALL {
+                            let me = generated.master_edges[edge.index()];
+                            let arrival = source_arrival(
+                                &values,
+                                &rank,
+                                generated.master,
+                                me,
+                                generated.source,
+                                me,
+                                an,
+                            )
+                            .map_or_else(
+                                || model.ideal_generated_source_arrival(cid, generated, edge, an),
+                                |(_, arrival)| arrival,
+                            );
+                            model.set_inherited(cid, edge, an, arrival);
+                        }
+                    }
+                }
+                continue;
+            }
+            let own: FxHashSet<NodeId> = clock.sources.iter().copied().collect();
             let seeds = crate::engine::prop::starts::untagged_seeds(
                 view,
                 graph,
@@ -280,37 +401,61 @@ pub fn build_model(
                 &driving_cells,
                 &own,
             );
-            for (node, slew) in seeds.iter().chain(launched) {
-                for tr in Tr::ALL {
-                    for an in An::ALL {
-                        starts.merge_untagged_slew(
-                            graph,
-                            *node,
-                            tr,
-                            an,
-                            slew[tr.index()][an.index()],
-                        );
+            let mut starts = GraphStartBuilder::new(2);
+            seed_slews(graph, &mut starts, seeds.iter().chain(launched));
+
+            let paths = if let Some(generated) = generated {
+                generated_seeds(
+                    view,
+                    graph,
+                    lib,
+                    loads,
+                    wire,
+                    constraints,
+                    options,
+                    model,
+                    cid,
+                    generated,
+                    &clock_roots,
+                    &values,
+                    &rank,
+                    &seeds,
+                    launched,
+                    &mut starts,
+                )?
+            } else {
+                for &src in &clock.sources {
+                    for edge in Tr::ALL {
+                        let mut arr = [0.0; 2];
+                        let mut slew = [0.0; 2];
+                        for an in An::ALL {
+                            let (increment, transition) =
+                                crate::engine::prop::starts::resolve_port_drive(
+                                    &driving_cells,
+                                    constraints,
+                                    src,
+                                    edge,
+                                    an,
+                                );
+                            arr[an.index()] = model.source_latency(cid, edge, an) + increment;
+                            slew[an.index()] = transition;
+                        }
+                        starts.set_tagged(graph, src, edge.index() as u32, edge, arr, slew);
                     }
                 }
-            }
-            for &src in &clock.sources {
-                for edge in Tr::ALL {
-                    let mut arr = [0.0; 2];
-                    let mut slew = [0.0; 2];
-                    for an in An::ALL {
-                        let (increment, transition) =
-                            crate::engine::prop::starts::resolve_port_drive(
-                                &driving_cells,
-                                constraints,
-                                src,
-                                edge,
-                                an,
-                            );
-                        arr[an.index()] = model.source_latency(cid, edge, an) + increment;
-                        slew[an.index()] = transition;
-                    }
-                    starts.set_tagged(graph, src, edge.index() as u32, edge, arr, slew);
-                }
+                SourcePaths::default()
+            };
+            for (k, arc) in lowered.csr.in_arcs.to_mut().iter_mut().enumerate() {
+                let i = lowered.csr_arc_to_graph_arc[k] as usize;
+                arc.map = if let Some(raw) = graph.arcs().get(i)
+                    && (own.contains(&raw.dst)
+                        || (clock_roots[raw.src.index()] && !own.contains(&raw.src))
+                        || raw.kind.is_latch_data())
+                {
+                    empty_map
+                } else {
+                    original_maps[k]
+                };
             }
             lowered.starts = starts.build();
             lowered.set_wire_values(graph, view, wire, lib, options.max_state_bytes)?;
@@ -318,20 +463,16 @@ pub fn build_model(
                 .propagate(BackendKind::Cpu, Precision::F64, Ctx::NONE)
                 .map_err(|e| crate::engine::prop::lower::compute_error_diag(&e))?
                 .values;
-            // Only the pins with an arrival are read; predecessors are not clock paths.
-            values.push(Some(ClockRows::of(&result)));
+            values[cid.index()] = Some(ClockRows::of(&result, paths, options.cppr));
         }
         Ok(values)
     };
-    let rank: Vec<u32> = (0..view.num_nodes())
-        .map(|i| graph.topo_rank(NodeId(i as u32)))
-        .collect();
     let all_physical = constraints
         .clocks
         .iter()
         .filter(|c| !c.is_virtual())
         .all(|c| c.propagated);
-    let mut values = propagate_all(&[], &model)?;
+    let mut values = propagate_all(&[], &mut model)?;
     // A launched signal that enters the clock network (a flop output into a clock gate or a clock
     // multiplexer select) merges its transition there as in the data propagation: the outputs
     // of the launches whose transitions reach a clock pin seed the next propagation with the
@@ -344,6 +485,9 @@ pub fn build_model(
         model.set_propagated(Arc::new(PropagatedClocks {
             values,
             rank: rank.clone(),
+            order: graph.order().to_vec(),
+            has_spread: false,
+            split_launches: false,
             all_physical,
         }));
         let next = crate::engine::prop::starts::launch_transitions(
@@ -370,14 +514,250 @@ pub fn build_model(
         // The previous clock values are not needed any more: release them before the next
         // propagation, so that at most one set is retained (STA-REQ-0713).
         drop(std::mem::take(&mut values));
-        values = propagate_all(&launched, &model)?;
+        values = propagate_all(&launched, &mut model)?;
     }
+    let has_spread = values.iter().flatten().any(|rows| {
+        rows.values
+            .arr
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|a| a[0].is_finite() && a[1].is_finite() && a[0] != a[1])
+    });
     model.set_propagated(Arc::new(PropagatedClocks {
         values,
         rank,
+        order: graph.order().to_vec(),
+        has_spread,
+        // SI can introduce clock arrival spread between iterations. Preserve tag identities
+        // across the grounded and coupled passes so reports compare the same paths.
+        split_launches: options.cppr
+            && (has_spread || options.crosstalk || constraints.corner_units.len() > 1),
         all_physical,
     }));
     Ok(model)
+}
+
+fn seed_slews<'a>(
+    graph: &TimingGraph,
+    starts: &mut GraphStartBuilder,
+    seeds: impl Iterator<Item = &'a (NodeId, [[f64; 2]; 2])>,
+) {
+    for (node, slew) in seeds {
+        for tr in Tr::ALL {
+            for an in An::ALL {
+                starts.merge_untagged_slew(graph, *node, tr, an, slew[tr.index()][an.index()]);
+            }
+        }
+    }
+}
+
+/// Read the master's raw row, including a leaf hidden by a generated clock boundary.
+fn source_arrival(
+    values: &[Option<ClockRows>],
+    rank: &[u32],
+    master: ClockId,
+    edge: Tr,
+    pin: NodeId,
+    preferred: Tr,
+    an: An,
+) -> Option<(ClockPoint, ClockArrival)> {
+    [preferred, preferred.opposite()]
+        .into_iter()
+        .find_map(|tr| {
+            let point = ClockPoint {
+                clock: master,
+                pin,
+                edge,
+                tr,
+            };
+            read_source(values, rank, point, an).map(|arrival| (point, arrival))
+        })
+}
+
+fn read_source(
+    values: &[Option<ClockRows>],
+    rank: &[u32],
+    point: ClockPoint,
+    an: An,
+) -> Option<ClockArrival> {
+    let rows = values.get(point.clock.index())?.as_ref()?;
+    let row = rows.row(rank[point.pin.index()])?;
+    let latency = rows
+        .values
+        .arrival(row, point.edge.index(), point.tr.index(), an.index());
+    latency.is_finite().then(|| ClockArrival {
+        latency,
+        slew: rows.values.transition(row, point.tr.index(), an.index()),
+    })
+}
+
+fn generated_seeds(
+    view: &NetlistView<'_>,
+    graph: &TimingGraph,
+    lib: &TimingLib,
+    loads: &NetLoads,
+    wire: &dyn WireModel,
+    constraints: &CompiledConstraints,
+    options: &AnalysisOptions,
+    model: &mut IdealClockModel,
+    cid: ClockId,
+    generated: &GeneratedClock,
+    roots: &[bool],
+    values: &[Option<ClockRows>],
+    rank: &[u32],
+    seeds: &[(NodeId, [[f64; 2]; 2])],
+    launched: &[(NodeId, [[f64; 2]; 2])],
+    starts: &mut GraphStartBuilder,
+) -> Result<SourcePaths, Diag> {
+    let clock = &constraints.clocks[cid.index()];
+    let source = generated.source;
+    let master_propagated = values[generated.master.index()].is_some();
+    let master_point = |edge, tr| ClockPoint {
+        clock: generated.master,
+        pin: source,
+        edge,
+        tr,
+    };
+    let arrivals = Tr::ALL.map(|edge| {
+        An::ALL.map(|an| Tr::ALL.map(|tr| read_source(values, rank, master_point(edge, tr), an)))
+    });
+    if master_propagated && arrivals.iter().flatten().flatten().all(Option::is_none) {
+        return Err(Diag::error(
+            "T0075",
+            format!(
+                "master clock '{}' cannot reach the source of generated clock '{}'",
+                constraints.clocks[generated.master.index()].name,
+                clock.name
+            ),
+        ));
+    }
+    let route = if clock.sources.iter().any(|&target| target != source) {
+        let route_graph =
+            graph.generated_source_graph(source, &clock.sources, generated.combinational, roots)?;
+        let mut route_starts = GraphStartBuilder::new(2);
+        seed_slews(
+            &route_graph,
+            &mut route_starts,
+            seeds.iter().chain(launched).filter(|(n, _)| *n != source),
+        );
+        let senses = model.generated_source_senses(cid);
+        for edge in Tr::ALL {
+            for an in An::ALL {
+                for tr in Tr::ALL {
+                    let actual = if master_propagated {
+                        arrivals[edge.index()][an.index()][tr.index()]
+                    } else if super::pin_trs_for_source_edge(edge, senses).contains(&tr) {
+                        Some(model.ideal_arrival(generated.master, edge, source, tr, an))
+                    } else {
+                        None
+                    };
+                    if let Some(arrival) = actual {
+                        route_starts.merge_bound(
+                            &route_graph,
+                            source,
+                            edge.index() as u32,
+                            tr,
+                            an,
+                            arrival.latency,
+                            arrival.slew,
+                        );
+                    }
+                }
+            }
+        }
+        let mut lower = LoweredCorner::lower_cone(
+            view,
+            &route_graph,
+            lib,
+            loads,
+            2,
+            route_starts.build(),
+            &ArcTagMaps::new(),
+            &[source],
+        )?;
+        lower.derates = constraints.timing_derate;
+        lower.set_wire_values(&route_graph, view, wire, lib, options.max_state_bytes)?;
+        let result = lower
+            .propagate(BackendKind::Cpu, Precision::F64, Ctx::NONE)
+            .map_err(|e| crate::engine::prop::lower::compute_error_diag(&e))?;
+        Some((route_graph, result))
+    } else {
+        None
+    };
+    let mut paths = SourcePaths::default();
+    for &target in &clock.sources {
+        for edge in Tr::ALL {
+            let me = generated.master_edges[edge.index()];
+            for an in An::ALL {
+                let mut master = None;
+                let mut between = Vec::new();
+                let arrival = if let Some((g, r)) = &route
+                    && target != source
+                {
+                    let selected = [me, me.opposite()]
+                        .into_iter()
+                        .find(|e| an.is_present(r.arrival(g, target, e.index(), edge, an)));
+                    let Some(selected) = selected else {
+                        return Err(Diag::error(
+                            "T0075",
+                            format!(
+                                "generated clock '{}' has no {:?} source path to '{}'",
+                                clock.name,
+                                edge,
+                                view.node_name_str(target)
+                            ),
+                        ));
+                    };
+                    if options.cppr {
+                        let (mut n, mut tr) = (target, edge);
+                        while let Some((p, pt)) = r.predecessor(g, n, selected.index(), tr, an) {
+                            if p == source && master_propagated {
+                                master = Some(master_point(selected, pt));
+                            } else {
+                                between.push(ClockStep {
+                                    pin: p,
+                                    tr: pt,
+                                    latency: r.arrival(g, p, selected.index(), pt, an),
+                                    point: None,
+                                });
+                            }
+                            (n, tr) = (p, pt);
+                        }
+                    }
+                    ClockArrival {
+                        latency: r.arrival(g, target, selected.index(), edge, an),
+                        slew: r.slew(g, target, edge, an),
+                    }
+                } else {
+                    source_arrival(values, rank, generated.master, me, source, edge, an)
+                        .map_or_else(
+                            || model.ideal_generated_source_arrival(cid, generated, edge, an),
+                            |(point, arrival)| {
+                                master = Some(point);
+                                arrival
+                            },
+                        )
+                };
+                if target == clock.sources[0] {
+                    model.set_inherited(cid, edge, an, arrival);
+                }
+                starts.merge_bound(
+                    graph,
+                    target,
+                    edge.index() as u32,
+                    edge,
+                    an,
+                    arrival.latency + model.explicit_source_latency(cid, edge, an),
+                    arrival.slew,
+                );
+                if options.cppr {
+                    paths.insert((target, edge, an), SourcePath { master, between });
+                }
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// Per launch arc of `graph`, true when it launches (enabled, and a clock reaches its clock pin)

@@ -20,6 +20,7 @@ use crate::engine::input::constr::{CompiledConstraints, MaxTimeBorrowTarget};
 use crate::engine::input::libview::TimingLib;
 use crate::engine::input::{NetTarget, NetlistView};
 use crate::engine::prop::backward::{OutputDelaySpec, canon_zero};
+use crate::engine::prop::clocks::ideal::IdealClockModel;
 use crate::engine::prop::lower::{
     ArcTagMaps, GraphStartBuilder, IdealClockSpec, IdealSchedule, InputDelaySpec, LoweredCorner,
 };
@@ -32,22 +33,16 @@ pub fn schedule_and_outputs_from_compiled(
     compiled: &CompiledConstraints,
     graph: &TimingGraph,
 ) -> (IdealSchedule, Vec<OutputDelaySpec>) {
+    let model = IdealClockModel::build(graph, compiled);
     let mut clocks = Vec::with_capacity(compiled.clocks.len());
     for ck in &compiled.clocks {
-        let lat_early = ck.source_latency_ns[An::Early.index()][0][Tr::Rise.index()]
-            + ck.network_latency_ns[An::Early.index()][Tr::Rise.index()];
-        let lat_late = ck.source_latency_ns[An::Late.index()][1][Tr::Rise.index()]
-            + ck.network_latency_ns[An::Late.index()][Tr::Rise.index()];
         clocks.push(IdealClockSpec {
             name: ck.name.clone(),
             period: ck.period_ns,
             waveform: ck.waveform_ns,
             sources: ck.sources.clone(),
-            latency: [lat_early, lat_late],
-            transition: [
-                ck.transition_ns[An::Early.index()][Tr::Rise.index()],
-                ck.transition_ns[An::Late.index()][Tr::Rise.index()],
-            ],
+            latency: An::ALL.map(|an| model.clock_latency(ck.id, Tr::Rise, an)),
+            transition: An::ALL.map(|an| model.clock_transition(ck.id, Tr::Rise, an)),
             uncertainty: [
                 ck.uncertainty_setup_ns[Tr::Rise.index()],
                 ck.uncertainty_hold_ns[Tr::Rise.index()],
@@ -60,27 +55,14 @@ pub fn schedule_and_outputs_from_compiled(
         let Some(clk_id) = d.clock else {
             continue;
         };
-        let ck = &compiled.clocks[clk_id.index()];
-        let e_idx = d.clock_edge.index();
-        let src_lat_e = if d.source_latency_included {
-            0.0
-        } else {
-            ck.source_latency_ns[An::Early.index()][0][e_idx]
-        };
-        let src_lat_l = if d.source_latency_included {
-            0.0
-        } else {
-            ck.source_latency_ns[An::Late.index()][1][e_idx]
-        };
-        let net_lat_e = if d.network_latency_included {
-            0.0
-        } else {
-            ck.network_latency_ns[An::Early.index()][e_idx]
-        };
-        let net_lat_l = if d.network_latency_included {
-            0.0
-        } else {
-            ck.network_latency_ns[An::Late.index()][e_idx]
+        let latency = |an| {
+            model.io_latency(
+                clk_id,
+                d.clock_edge,
+                an,
+                d.source_latency_included,
+                d.network_latency_included,
+            )
         };
         let pair = d.min_max_pair();
         let tr_pair = compiled
@@ -91,10 +73,7 @@ pub fn schedule_and_outputs_from_compiled(
             node: d.node,
             clock: clk_id.0,
             edge: d.clock_edge,
-            delay: [
-                pair[0] + src_lat_e + net_lat_e,
-                pair[1] + src_lat_l + net_lat_l,
-            ],
+            delay: [pair[0] + latency(An::Early), pair[1] + latency(An::Late)],
             transition: tr_pair,
         });
     }

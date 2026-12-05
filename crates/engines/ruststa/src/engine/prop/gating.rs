@@ -11,6 +11,7 @@ use rusteda_core::job::Diag;
 
 use super::checks::{EndpointCheckKind, SlackRecord, resolve_path_group};
 use super::clocks::ideal::IdealClockModel;
+use super::clocks::propagated::ClockPoint;
 use super::clocks::{ClockModel, SENSE_NEG, SENSE_POS};
 use super::cppr::Cppr;
 use super::lower::NodeValues;
@@ -223,11 +224,16 @@ pub fn evaluate_gating_sites<C: Cppr>(
                                     Some(site.enable_pin),
                                     true,
                                 );
-                                let cppr = if tag.clock == capture_clock {
-                                    cppr_model.credit(capture_clock, site.clock_pin, site.clock_pin)
-                                } else {
-                                    0.0
-                                };
+                                let cppr = cppr_model.credit_tag(
+                                    tag,
+                                    ClockPoint {
+                                        clock: capture_clock,
+                                        pin: site.clock_pin,
+                                        edge: e_setup,
+                                        tr: site.lead_pin_tr,
+                                    },
+                                    true,
+                                );
                                 let req_s = d_s + ck_arr.latency - u_s + cppr;
                                 let slack_s = canon_zero(req_s - arr_l);
                                 let group = resolve_path_group(
@@ -275,11 +281,16 @@ pub fn evaluate_gating_sites<C: Cppr>(
                                     Some(site.enable_pin),
                                     false,
                                 );
-                                let cppr = if tag.clock == capture_clock {
-                                    cppr_model.credit(capture_clock, site.clock_pin, site.clock_pin)
-                                } else {
-                                    0.0
-                                };
+                                let cppr = cppr_model.credit_tag(
+                                    tag,
+                                    ClockPoint {
+                                        clock: capture_clock,
+                                        pin: site.clock_pin,
+                                        edge: e_hold,
+                                        tr: site.trail_pin_tr,
+                                    },
+                                    false,
+                                );
                                 let req_h = d_h + ck_arr.latency + u_h - cppr;
                                 let slack_h = canon_zero(arr_e - req_h);
                                 let group = resolve_path_group(

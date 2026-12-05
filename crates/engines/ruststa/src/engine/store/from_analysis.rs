@@ -448,7 +448,7 @@ fn build_store_kept(
                 launch_edge: tag.edge.index() as u8,
                 flags: 0,
                 exc_state: tag.exc_state.0 as u16,
-                launch_source_node: source_node,
+                launch_source_node: tag.launch.map_or(source_node, |(pin, _)| pin.0),
                 path_group_str: group_str,
             });
         }
@@ -1104,7 +1104,27 @@ fn build_store_kept(
         corners: corner_names,
         wire_model: wire_scope.wire_model.to_owned(),
         clock_model: analysis.corners[0].clock_model.scope_name().to_owned(),
-        cppr: String::from("off"),
+        cppr: if analysis.corners[0].cppr_enabled {
+            "exact"
+        } else {
+            "off"
+        }
+        .to_string(),
+        scenarios: analysis
+            .corners
+            .iter()
+            .filter_map(|c| c.scenario.clone())
+            .collect(),
+        coupling: analysis
+            .corners
+            .iter()
+            .any(|c| !c.crosstalk.is_empty())
+            .then(|| "miller".to_string()),
+        delay_calculator: analysis
+            .corners
+            .iter()
+            .any(|c| c.lib.has_ccs() && c.wire_model.scope().wire_model == "spef_rc")
+            .then(|| "ccs_pi".to_string()),
         backend: backend_name.to_owned(),
         precision,
         store_mode,

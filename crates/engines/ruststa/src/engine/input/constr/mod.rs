@@ -17,10 +17,12 @@
 
 mod compile;
 mod compile_ext;
+mod generated;
 pub mod index;
 pub mod model;
 pub mod pattern;
 pub mod query;
+mod read;
 mod units;
 
 use rustc_hash::FxHashMap;
@@ -32,6 +34,7 @@ use rusteda_formats::sdc::{ConstrSection, Env, Limits, Sdc, Source};
 pub use compile::{compile_sdc, compile_sdc_lenient};
 pub use index::DesignIndex;
 pub use model::*;
+pub use read::read_sdc;
 
 use crate::engine::types::{An, NodeId, Tr};
 
@@ -102,9 +105,13 @@ impl CompiledConstraints {
         netlist: &FrozenNetlist,
         corners: &[CornerLibs<'_>],
     ) -> Result<Self, CompileError> {
-        let sources = [Source::new(path, text)];
-        let (sdc, _) = rusteda_formats::sdc::read(&sources, &Env::default(), &Limits::default());
-        compile_sdc(&sdc, netlist, corners)
+        Self::from_sdc_source(
+            &Source::new(path, text),
+            &Env::default(),
+            &Limits::default(),
+            netlist,
+            corners,
+        )
     }
 
     /// Evaluates an SDC [`Source`] and compiles it against `netlist` and `corners`.
@@ -115,7 +122,7 @@ impl CompiledConstraints {
         netlist: &FrozenNetlist,
         corners: &[CornerLibs<'_>],
     ) -> Result<Self, CompileError> {
-        let (sdc, _) = rusteda_formats::sdc::read(std::slice::from_ref(source), env, limits);
+        let sdc = read_sdc(source, env, limits);
         compile_sdc(&sdc, netlist, corners)
     }
 

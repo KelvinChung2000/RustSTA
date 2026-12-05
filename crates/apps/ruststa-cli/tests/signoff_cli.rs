@@ -1033,3 +1033,114 @@ fn envelope_counts_constant_and_ideal_clock_pins() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+#[test]
+fn run_selects_pvt_rc_scenarios_from_explicit_and_workspace_sources() {
+    let dir = temp_dir("scenario-matrix");
+    let wt = ruststa_fixtures::liberty::library(ruststa_fixtures::liberty::Variant::Wt15);
+    let ws = common::corners_workspace(
+        &dir,
+        &[("ff", &wt, "ff.lib"), ("ss", &wt, "ss.lib")],
+        WT_NETLIST,
+        "create_clock -name io -period 10\nset_input_delay -clock io 0 [get_ports a]\nset_output_delay -clock io 0 [get_ports y]\n",
+    );
+    commit_parasitics(&ws, &[("max", 0.008)], 2);
+    let min = dir.join("min.spef");
+    std::fs::write(&min, wt_spef(0.001)).unwrap();
+    let rc = format!("min={}", min.display());
+    let path = ws.root().to_str().unwrap();
+    let (code, run) = run_json(&[
+        "run",
+        "-w",
+        path,
+        "--base-rev",
+        "rev2",
+        "--rc-corner",
+        &rc,
+        "--scenario",
+        "ss_max=ss:max",
+        "--scenario",
+        "ss_min=ss:min",
+        "--scenario",
+        "ff_min=ff:min",
+        "--require-wire-model",
+        "spef_rc",
+        "--crosstalk",
+        "--ccs",
+    ]);
+    assert_eq!(code, 0, "{run}");
+    assert_eq!(
+        run["scope"]["corners"],
+        serde_json::json!(["ss_max", "ss_min", "ff_min"])
+    );
+    assert_eq!(run["scope"]["scenarios"][0]["pvt_corner"], "ss");
+    assert_eq!(run["scope"]["scenarios"][2]["rc_corner"], "min");
+    assert_eq!(run["crosstalk"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_records_generated_sdc_and_switches_cppr() {
+    let dir = temp_dir("generated-clocks");
+    let netlist = "module top(input clk, input d, output q);
+        wire trunk, g, n; BUF c(.A(clk), .Y(trunk)); INV i(.A(trunk), .Y(g));
+        DFF l(.CK(trunk), .D(d), .Q(n)); DFF f(.CK(g), .D(n), .Q(q)); endmodule";
+    let ws = common::netlist_workspace(&dir, LIB, "sig.lib", netlist, "");
+    let sdc = dir.join("generated.sdc");
+    std::fs::write(
+        &sdc,
+        "create_clock -name root -period 10 [get_ports clk]
+        set trunk [get_pins c/Y]
+        create_generated_clock -name derived -source $trunk -combinational -invert [get_pins i/Y]
+        set_propagated_clock [all_clocks]
+        set_input_delay -clock root 0.10 [get_ports d]
+        set_timing_derate -early 0.9
+        set_timing_derate -late 1.1
+    ",
+    )
+    .unwrap();
+    let path = ws.root().to_str().unwrap();
+    let (code, enabled) = run_json(&[
+        "run",
+        "-w",
+        path,
+        "--base-rev",
+        "rev1",
+        "--sdc",
+        sdc.to_str().unwrap(),
+        "--cppr",
+        "--cppr-mode",
+        "same-pin",
+    ]);
+    assert_eq!(code, 0, "{enabled}");
+    assert_eq!(enabled["scope"]["cppr"], "exact");
+    let (code, disabled) = run_json(&["run", "-w", path, "--base-rev", "rev2", "--no-cppr"]);
+    assert_eq!(code, 0, "{disabled}");
+    assert_eq!(disabled["scope"]["cppr"], "off");
+    let read = |rev: u32| {
+        let rev = ws.revision(rusteda_workspace::Rev(rev)).unwrap();
+        let store = ruststa::engine::store::StaStore::open_rev(&rev).unwrap();
+        let endpoint = store
+            .query_endpoints(0, None, usize::MAX)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "f/D")
+            .unwrap();
+        (store, endpoint)
+    };
+    let (store, timed) = read(2);
+    let (_, uncorrected) = read(3);
+    assert!((timed.hold_slack - uncorrected.hold_slack - 0.02).abs() < 1e-12);
+    assert!((timed.setup_slack - uncorrected.setup_slack - 0.02).abs() < 1e-12);
+    let rank = timed
+        .worst_hold_handle
+        .unwrap()
+        .strip_prefix("path")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap()
+        - 1;
+    let trace = store.query_path_handle(rank).unwrap();
+    assert_eq!(trace.points.first().unwrap().name, "l/CK");
+    let _ = std::fs::remove_dir_all(&dir);
+}

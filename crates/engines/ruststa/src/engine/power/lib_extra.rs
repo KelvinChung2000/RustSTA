@@ -96,19 +96,46 @@ pub(super) fn read_files(
     Ok(libraries)
 }
 
-enum Item {
+pub(crate) enum Item {
     Attribute(String),
     Call(Vec<String>),
     Group(Vec<String>),
 }
 
-struct Parser<'a, R> {
+pub(crate) struct Parser<'a, R> {
     lexer: Lexer<R>,
     limits: &'a PowerLimits,
 }
 
+impl<'a, R: BufRead> Parser<'a, R> {
+    pub(crate) fn open(reader: R, limits: &'a PowerLimits) -> Result<(Self, String), PowerError> {
+        let mut lexer = Lexer::new(
+            reader,
+            limits.max_liberty_bytes,
+            limits.max_token_bytes,
+            b"():;{},",
+            "Liberty",
+        );
+        if lexer.word()? != "library" {
+            return Err(lexer.error("expected library group"));
+        }
+        lexer.expect(b'(')?;
+        let name = lexer.word()?;
+        lexer.expect(b')')?;
+        lexer.expect(b'{')?;
+        Ok((Self { lexer, limits }, name))
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), PowerError> {
+        if self.lexer.next()?.is_some() {
+            return Err(self.lexer.error("trailing data after library group"));
+        }
+        Ok(())
+    }
+}
+
 impl<R: BufRead> Parser<'_, R> {
-    fn item(&mut self) -> Result<Option<(String, Item)>, PowerError> {
+    pub(crate) fn item(&mut self) -> Result<Option<(String, Item)>, PowerError> {
         let key = loop {
             match self.lexer.token()? {
                 Token::Punct(b'}') => return Ok(None),
@@ -164,7 +191,7 @@ impl<R: BufRead> Parser<'_, R> {
         Ok(Some((key, item)))
     }
 
-    fn skip(&mut self, item: Item, depth: usize) -> Result<(), PowerError> {
+    pub(crate) fn skip(&mut self, item: Item, depth: usize) -> Result<(), PowerError> {
         if matches!(item, Item::Group(_)) {
             self.lexer.skip_group(
                 b'{',
@@ -182,7 +209,7 @@ impl<R: BufRead> Parser<'_, R> {
         Ok(())
     }
 
-    fn number(&self, text: &str) -> Result<f64, PowerError> {
+    pub(crate) fn number(&self, text: &str) -> Result<f64, PowerError> {
         text.trim()
             .parse::<f64>()
             .ok()
@@ -190,7 +217,7 @@ impl<R: BufRead> Parser<'_, R> {
             .ok_or_else(|| self.lexer.error(format!("invalid Liberty number {text:?}")))
     }
 
-    fn numbers(&self, args: &[String]) -> Result<Vec<f64>, PowerError> {
+    pub(crate) fn numbers(&self, args: &[String]) -> Result<Vec<f64>, PowerError> {
         let mut values = Vec::new();
         for word in args
             .iter()
@@ -206,7 +233,7 @@ impl<R: BufRead> Parser<'_, R> {
         Ok(values)
     }
 
-    fn when(&self, text: &str) -> Result<Func, PowerError> {
+    pub(crate) fn when(&self, text: &str) -> Result<Func, PowerError> {
         // The core function parser is recursive. Bound nested/unary operators as well as overall
         // expression length before calling it from an untrusted supplemental file.
         if text.len() > self.limits.max_name_bytes
@@ -406,7 +433,7 @@ impl<R: BufRead> Parser<'_, R> {
     }
 }
 
-fn group_name(mut args: Vec<String>) -> Result<String, PowerError> {
+pub(crate) fn group_name(mut args: Vec<String>) -> Result<String, PowerError> {
     if args.len() == 1 {
         Ok(args.pop().expect("group name"))
     } else {
@@ -492,24 +519,8 @@ fn read(
     used: &BTreeSet<&str>,
     limits: &PowerLimits,
 ) -> Result<ExtraLibrary, PowerError> {
-    let mut lexer = Lexer::new(
-        reader,
-        limits.max_liberty_bytes,
-        limits.max_token_bytes,
-        b"():;{},",
-        "Liberty",
-    );
-    if lexer.word()? != "library" {
-        return Err(lexer.error("expected library group"));
-    }
-    lexer.expect(b'(')?;
-    let name = lexer.word()?;
-    lexer.expect(b')')?;
-    lexer.expect(b'{')?;
-    let mut parser = Parser { lexer, limits };
+    let (mut parser, name) = Parser::open(reader, limits)?;
     let library = parser.library(name, used)?;
-    if parser.lexer.next()?.is_some() {
-        return Err(parser.lexer.error("trailing data after library group"));
-    }
+    parser.finish()?;
     Ok(library)
 }

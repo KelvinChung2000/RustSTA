@@ -14,6 +14,8 @@
 //! | [`spef`] | Parasitics from the revision's SPEF table (Phase 2b) | E14 |
 //! | [`derate`] | The derate seam [`Derate`](derate::Derate) (Phase 2b) | E9 |
 
+pub mod ccs;
+pub mod crosstalk;
 pub mod derate;
 pub mod driver;
 pub mod gate;

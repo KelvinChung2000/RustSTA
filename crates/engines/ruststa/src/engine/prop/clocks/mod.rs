@@ -21,6 +21,17 @@ pub mod propagated;
 
 use crate::engine::types::{An, ClockId, NodeId, Tr};
 
+pub(super) fn clock_roots(
+    graph: &crate::engine::graph::TimingGraph,
+    constraints: &crate::engine::input::constr::CompiledConstraints,
+) -> Vec<bool> {
+    let mut roots = vec![false; graph.num_nodes()];
+    for root in constraints.clocks.iter().flat_map(|clock| &clock.sources) {
+        roots[root.index()] = true;
+    }
+    roots
+}
+
 /// Positive clock sense bit (`bit 0`): a rising edge at the clock source arrives as [`Tr::Rise`]
 /// at the pin, and a falling edge as [`Tr::Fall`].
 pub const SENSE_POS: u8 = 1;

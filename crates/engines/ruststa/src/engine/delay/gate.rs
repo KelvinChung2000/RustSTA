@@ -91,6 +91,17 @@ impl TimingLib {
     ) -> Result<(DelaySlew, Option<(f64, f64)>), rusteda_compute::ComputeError> {
         let pa = self.arc(arc);
         if let DriverLoad::Pi { c_near, c_far, r } = load {
+            let pi = rusteda_compute::rc::Pi {
+                near: c_near,
+                far: c_far,
+                resistance: r,
+            };
+            if let Some(ccs) = self
+                .ccs_pi(arc, out, slew, pi, None)
+                .map_err(|d| rusteda_compute::ComputeError::Invalid(d.message))?
+            {
+                return Ok((ccs.root, None));
+            }
             let eval = |c| {
                 let x = [slew, c, axis3];
                 (

@@ -58,15 +58,17 @@
 
 ## Current limits
 
-The following capabilities sit behind explicit engine seams in Phase 2a and are scheduled for
-Phase 2b (see [scope](https://lab-emi.github.io/RustEDA/verification/)):
-
-- **Generated clocks:** `create_generated_clock` remains unsupported. Explicit
-  propagated primary-port clocks are supported on the bounded unate clock
-  network; internal sources and unsupported reconvergence fail explicitly.
-- **Timing derates and CPPR:** explicit supported global early/late `set_timing_derate`
-  constraints are implemented; unsupported forms diagnose explicitly. Common-path
-  pessimism removal (`--cppr violating|all`) remains unsupported; `cppr` is `"off"`.
+- **Generated clocks** derive the waveform and source latency from a master clock. Pass
+  an SDC file containing `create_generated_clock` to `ruststa run --sdc FILE`. This
+  records the constraints in the revision and supports generated clocks on internal pins.
+- **Timing derates and CPPR** use global early and late `set_timing_derate` values
+  and remove common-path pessimism for propagated clocks by default. Use
+  `--cppr-mode same-pin` to also credit opposite transitions or `--no-cppr`
+  to disable credit.
+- **Timing scenarios** select Liberty and SPEF corners independently. Repeat
+  `--scenario NAME=PVT:RC` and provide any new SPEF sources with
+  `--rc-corner RC=FILE`. Imported one-to-one SPEF corners continue to work
+  with `--corner`.
 - **Ordered `-through` exception hops in the engine:** `-through`, `-rise_through`, and
   `-fall_through` on timing exceptions are rejected at import with diagnostic `D0011` in Phase 2a
   (the independent checker evaluates a separate supported subset and may return
@@ -82,14 +84,17 @@ Phase 2b (see [scope](https://lab-emi.github.io/RustEDA/verification/)):
 - **Lumped wire-load model:** `WireloadLumped` adds the wire capacitance of the `wire_load` table
   to the net load and no wire resistance, so a library with a `default_wire_load` (such as
   `sky130_fd_sc_hd`) gives no wire delay; resistive tree models are a Phase 2b item.
-- **Extracted model limits:** detailed SPEF uses a moment-matched pi,
-  charge-matched effective load, finite-ramp Thevenin driver and one-pole
-  receiver threshold/slew model. Driver resistance is an NLDM sensitivity proxy;
-  coupling is grounded. This is not CCS, transistor characterization or crosstalk. Resistor loops enter
-  through exact first moments and admittance coefficients, as trees do. Balanced/worst-case
-  estimated tree wire-load modes remain unsupported. The independent checker
-  returns undecided for extracted RC/propagated clocks; full consistency and
-  external comparisons are separate evidence.
+- **Extracted model** uses a moment-matched RC pi. The default driver is a finite
+  Thevenin ramp from NLDM. Set `--ccs` to use characterized current vectors and
+  two-phase receiver capacitance on resistive nets. Raw Liberty is read from the
+  workspace cache or supplied with `--ccs-lib FILE`.
+- **Crosstalk** with `--crosstalk` uses iterative switching windows and Miller
+  factors for the inter-net capacitors in SPEF. The result includes a
+  `crosstalk.json` table with delay and glitch estimates by victim.
+- **Independent verification** of extracted RC and propagated clocks uses the
+  external OpenSTA and RustSpice oracle tests. The built-in checker reports
+  `undecided` for extracted RC and propagated clocks.
+
 
 
 Use the [timing workflow](../guide/timing.md) to run an analysis and the [verification guide](../verification/index.md) to assess evidence.

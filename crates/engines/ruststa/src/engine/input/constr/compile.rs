@@ -4,6 +4,8 @@
 //! Command-stream compiler for `CONSTR v1` / [`Sdc`] against [`FrozenNetlist`] and corner
 //! [`Library`] slices (owner: E2, then E12).
 
+use std::collections::BTreeMap;
+
 use rusteda_core::diag::{Diag, Location, Severity};
 use rusteda_core::liberty::Direction;
 use rusteda_core::netlist::FrozenNetlist;
@@ -16,6 +18,7 @@ use super::compile_ext::{
     emit_d0102_error, has_diag_at, min_max_indices, resolve_clock_list, upsert_pin_uncertainty,
     with_loc,
 };
+use super::generated::{PendingClock, clock_nodes, resolve_generated};
 use super::index::{DesignIndex, find_cell_pin, find_lib_cell};
 use super::model::{
     ClockLatencySpec, ClockLatencyTarget, CompileError, CompiledClock, CompiledClockGroups,
@@ -24,6 +27,7 @@ use super::model::{
 };
 use super::query::{NameLookupHint, QueryContext, resolve_obj};
 use super::units::resolve_units;
+use crate::engine::prop::clocks::generated::WaveformSpec;
 use crate::engine::types::{ClockId, NodeId, Tr};
 
 /// The design-rule commands that the limit checks analyze (`STA-REQ-0805`); the others
@@ -94,9 +98,13 @@ pub fn compile_sdc_lenient(
 
     // 3. Process commands in evaluation order.
     let mut exc_order = 0usize;
+    let mut pending = BTreeMap::new();
     for cmd in &sdc.cmds {
         let loc = cmd_location(sdc, cmd);
-        if let Some(schema) = find_schema(cmd.name()) {
+        if matches!(cmd.kind, CmdKind::CreateGeneratedClock { .. }) {
+            out.diags
+                .retain(|d| !(d.code == "D0010" && d.location == loc));
+        } else if let Some(schema) = find_schema(cmd.name()) {
             match schema.status {
                 CmdStatus::Phase2b | CmdStatus::Unsupported => {
                     if !has_diag_at(&out.diags, "D0010", &loc) {
@@ -156,10 +164,14 @@ pub fn compile_sdc_lenient(
             time_scale,
             cap_scale,
             &mut exc_order,
+            &mut pending,
             &mut out,
         );
     }
 
+    if let Err(diag) = resolve_generated(&pending, netlist, corners, &index, &mut out) {
+        out.diags.push(diag);
+    }
     out
 }
 
@@ -172,6 +184,7 @@ fn compile_one_cmd(
     time_scale: f64,
     cap_scale: f64,
     exc_order: &mut usize,
+    pending: &mut BTreeMap<ClockId, PendingClock>,
     out: &mut CompiledConstraints,
 ) {
     match &cmd.kind {
@@ -188,108 +201,57 @@ fn compile_one_cmd(
                 Some([r, f]) => [apply_scale(*r, time_scale), apply_scale(*f, time_scale)],
                 None => [0.0, period_ns / 2.0],
             };
-            let mut src_nodes = Vec::new();
-            let mut first_src_name = None;
-            if let Some(src_obj) = sources {
-                let qctx = QueryContext {
-                    index,
-                    clocks: &out.clocks,
-                    hint: NameLookupHint::PortsOrPins,
-                    exclude_clocks_on_all_inputs: false,
-                    location: loc.clone(),
-                };
-                let resolved = resolve_obj(src_obj, &qctx, &mut out.diags);
-                for r in resolved {
-                    match r {
-                        ResolvedObj::Port(nid) => {
-                            if first_src_name.is_none() {
-                                first_src_name = Some(index.node_name(nid).to_string());
-                            }
-                            if !src_nodes.contains(&nid) {
-                                src_nodes.push(nid);
-                            }
-                        }
-                        ResolvedObj::Pin(pr) => {
-                            if first_src_name.is_none() {
-                                first_src_name = Some(pr.full_name.clone());
-                            }
-                            if let Some(nid) = pr.node
-                                && !src_nodes.contains(&nid)
-                            {
-                                src_nodes.push(nid);
-                            }
-                        }
-                        other => {
-                            emit_d0102_error(
-                                &mut out.diags,
-                                loc,
-                                "create_clock",
-                                "port or pin",
-                                &other,
-                            );
-                        }
-                    }
-                }
-                if src_nodes.is_empty() && first_src_name.is_none() && name.is_none() {
-                    return;
-                }
+            let src_nodes = sources.as_ref().map_or_else(Vec::new, |obj| {
+                clock_nodes(obj, index, out, loc, cmd.name())
+            });
+            if let Some(id) = install_clock(out, index, name, src_nodes, *add, comment, loc, false)
+            {
+                out.clocks[id.index()].period_ns = period_ns;
+                out.clocks[id.index()].waveform_ns = waveform_ns;
+                pending.remove(&id);
             }
-            let clk_name = match name {
-                Some(n) => n.clone(),
-                None => match first_src_name {
-                    Some(s) => s,
-                    None => return,
-                },
-            };
-
-            if !*add && !src_nodes.is_empty() {
-                for existing in &mut out.clocks {
-                    if existing.name != clk_name {
-                        existing.sources.retain(|s| !src_nodes.contains(s));
-                    }
-                }
+        }
+        CmdKind::CreateGeneratedClock {
+            name,
+            source,
+            master_clock,
+            divide_by,
+            multiply_by,
+            duty_cycle,
+            edges,
+            edge_shift,
+            invert,
+            combinational,
+            add,
+            comment,
+            objects,
+        } => {
+            let sources = clock_nodes(source, index, out, loc, cmd.name());
+            let targets = clock_nodes(objects, index, out, loc, cmd.name());
+            if sources.len() != 1 || targets.is_empty() {
+                out.diags.push(with_loc(Diag::error("D0120",
+                    "create_generated_clock requires one connected -source and at least one connected target"), loc));
+                return;
             }
-
-            if let Some(existing) = out.clocks.iter_mut().find(|c| c.name == clk_name) {
-                existing.period_ns = period_ns;
-                existing.waveform_ns = waveform_ns;
-                existing.add = *add;
-                existing.comment = comment.clone();
-                existing.location = loc.clone();
-                if *add {
-                    for s in src_nodes {
-                        if !existing.sources.contains(&s) {
-                            existing.sources.push(s);
-                        }
-                    }
-                } else {
-                    existing.sources = src_nodes;
-                }
-            } else {
-                let id = ClockId(out.clocks.len() as u32);
-                out.clocks.push(CompiledClock {
-                    propagated: false,
+            if let Some(id) = install_clock(out, index, name, targets, *add, comment, loc, true) {
+                pending.insert(
                     id,
-                    name: clk_name,
-                    period_ns,
-                    waveform_ns,
-                    sources: src_nodes,
-                    add: *add,
-                    comment: comment.clone(),
-                    network_latency_ns: [[0.0; 2]; 2],
-                    source_latency_ns: [[[0.0; 2]; 2]; 2],
-                    transition_ns: [[0.0; 2]; 2],
-                    uncertainty_setup_ns: [0.0; 2],
-                    uncertainty_hold_ns: [0.0; 2],
-                    location: loc.clone(),
-                });
+                    PendingClock {
+                        source: sources[0],
+                        master: master_clock.clone(),
+                        waveform: WaveformSpec {
+                            divide_by: *divide_by,
+                            multiply_by: *multiply_by,
+                            duty_cycle: *duty_cycle,
+                            edges: *edges,
+                            edge_shift_ns: edge_shift
+                                .map(|shifts| shifts.map(|t| apply_scale(t, time_scale))),
+                            invert: *invert,
+                            combinational: *combinational,
+                        },
+                    },
+                );
             }
-            let all_clk_srcs: Vec<NodeId> = out
-                .clocks
-                .iter()
-                .flat_map(|c| c.sources.iter().copied())
-                .collect();
-            index.recompute_inferred_clock_gating(&all_clk_srcs);
         }
         CmdKind::SetClockGroups {
             kind,
@@ -955,6 +917,66 @@ fn compile_one_cmd(
             cmd, loc, index, corners, time_scale, cap_scale, exc_order, out,
         ),
     }
+}
+
+fn install_clock(
+    out: &mut CompiledConstraints,
+    index: &mut DesignIndex,
+    name: &Option<String>,
+    mut sources: Vec<NodeId>,
+    add: bool,
+    comment: &Option<String>,
+    loc: &Option<Location>,
+    generated: bool,
+) -> Option<ClockId> {
+    let name = name
+        .clone()
+        .or_else(|| sources.first().map(|&s| index.node_name(s).to_string()))?;
+    for existing in &mut out.clocks {
+        if !add && existing.name != name {
+            existing.sources.retain(|s| !sources.contains(s));
+        }
+    }
+    let id = if let Some(existing) = out.clocks.iter_mut().find(|c| c.name == name) {
+        existing.generated = generated;
+        existing.add = add;
+        existing.comment = comment.clone();
+        existing.location = loc.clone();
+        if add {
+            sources.retain(|s| !existing.sources.contains(s));
+            existing.sources.extend(sources);
+        } else {
+            existing.sources = sources;
+        }
+        existing.id
+    } else {
+        let id = ClockId(out.clocks.len() as u32);
+        out.clocks.push(CompiledClock {
+            generated,
+            propagated: false,
+            id,
+            name,
+            period_ns: 0.0,
+            waveform_ns: [0.0; 2],
+            sources,
+            add,
+            comment: comment.clone(),
+            network_latency_ns: [[0.0; 2]; 2],
+            source_latency_ns: [[[0.0; 2]; 2]; 2],
+            transition_ns: [[0.0; 2]; 2],
+            uncertainty_setup_ns: [0.0; 2],
+            uncertainty_hold_ns: [0.0; 2],
+            location: loc.clone(),
+        });
+        id
+    };
+    let all_sources: Vec<NodeId> = out
+        .clocks
+        .iter()
+        .flat_map(|c| c.sources.iter().copied())
+        .collect();
+    index.recompute_inferred_clock_gating(&all_sources);
+    Some(id)
 }
 
 #[allow(clippy::too_many_arguments)]

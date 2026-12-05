@@ -3,6 +3,7 @@
 
 //! Tag-independent f64 waveform preparation (STA-REQ-0723).
 use super::*;
+use crate::engine::delay::ccs::CcsDrive;
 use rusteda_compute::rc::{self, Pi};
 use rusteda_compute::timing::{ArcClass, ArcValues, lut::lookup};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,9 +21,19 @@ pub(crate) struct DriveRoot {
     pi: Pi,
     output: f64,
     crossing: f64,
+    ccs_far: Option<[f64; 2]>,
 }
 
 impl DriveRoot {
+    fn ccs(drive: CcsDrive, output: f64) -> Self {
+        Self {
+            pi: drive.pi,
+            output,
+            crossing: drive.timing.root.delay,
+            ccs_far: Some([drive.timing.far.delay, drive.timing.far.slew]),
+        }
+    }
+
     /// Whether this crossing was solved for the pi `pi` and the output trip point `output`.
     fn solves(&self, pi: Pi, output: f64) -> bool {
         self.pi.near.to_bits() == pi.near.to_bits()
@@ -81,18 +92,28 @@ pub(super) fn prepare(
         return Err(Diag::error("T0023", "RC arc state budget exceeded"));
     }
     let charge_evaluations = rc::charge::Budget::default().max_evaluations as u64;
+    let has_ccs = lib.has_ccs();
     let arc_work = |cls: &ArcClass| {
         // A wire: three bracketed sink crossings (64 doublings, 100 bisections, two cascades
         // each) and one root crossing (STA-REQ-0729); a cell arc: bounded charge callback work
         // (two table + five ramp evaluations each), one duration fit and three root crossings.
         // STA-REQ-0733, STA-REQ-0734. Keep the per-job work rejection before allocation.
-        let evaluations = if !extracted {
+        let mut evaluations = if !extracted {
             1
         } else if cls.is_wire() {
             3 * (64 + 100) * 2 + 80
         } else {
             7 * charge_evaluations + 56 * 48 * 2 + 3 * 80
         };
+        if extracted
+            && !cls.is_wire()
+            && has_ccs
+            && let Some(models) = &lib.ccs
+        {
+            let ccs_steps = (models.limits.max_ccs_steps as u64)
+                .saturating_mul(models.limits.max_ccs_iterations as u64);
+            evaluations = evaluations.saturating_add(ccs_steps);
+        }
         let mut work = 0u64;
         for ti in 0..2 {
             for to in 0..2 {
@@ -434,6 +455,14 @@ fn node_wave(
             own_drive = *d;
         }
     }
+    if let Some(drives) = lowered.start_ccs_drives.get(&node) {
+        for (i, drive) in drives.iter().enumerate() {
+            if let Some(drive) = drive {
+                let t = lib.node_thresholds(view, node).rc(i >= 2);
+                own_root[i] = Some(DriveRoot::ccs(*drive, t.output));
+            }
+        }
+    }
     let first = lowered.csr.in_ptr[v] as usize;
     for (offset, values) in arc_values.iter_mut().enumerate() {
         let k = first + offset;
@@ -549,6 +578,21 @@ pub(crate) fn arc_value(
             .elmore(raw.dst, tr, bound)
             .ok_or_else(|| Diag::error("T0077", "extracted first moment absent"))?;
         let primary = wire.primary_input(net);
+        if let Some(root) = root
+            && let Some([far_delay, far_slew]) = root.ccs_far
+        {
+            let far_tau = root.pi.resistance * root.pi.far;
+            let share = (tau / far_tau).max(0.0);
+            let slew = (s + share * (far_slew - s)).max(0.0);
+            return Ok(RcArcValue {
+                delay: share * (far_delay - root.crossing)
+                    + source.net_reference_shift(destination, slew, to == 1),
+                slew: source.convert_slew(destination, slew, to == 1),
+                tau: Some(tau),
+                drive: None,
+                root: None,
+            });
+        }
         let pi = match (drive, wire.physical_load(net, tr, bound)) {
             (Some(drive), Some(DriverLoad::Pi { c_near, c_far, r })) if r > 0.0 => Some((
                 drive,
@@ -593,6 +637,22 @@ pub(crate) fn arc_value(
             far: c_far,
             resistance: r,
         };
+        if let Some((inst, local)) = raw.kind.inst_and_lib_arc()
+            && let NetTarget::Net(net) = view.node_net(raw.dst)
+        {
+            let cell = view.frozen().instances[inst as usize].cell;
+            let compiled = lib.cell(view.cell_name(cell)).expect("timing graph cell");
+            let global = compiled.arcs[local.index()];
+            if let Some(ccs) = lib.ccs_pi(global, tr, s, pi, Some((view, net, bound)))? {
+                return Ok(RcArcValue {
+                    delay: ccs.root.delay,
+                    slew: ccs.root.slew,
+                    tau: None,
+                    drive: None,
+                    root: Some(DriveRoot::ccs(CcsDrive { pi, timing: ccs }, t.output)),
+                });
+            }
+        }
         let p = crate::engine::delay::driver::pi_drive(pi, t, eval)
             .map_err(|e| Diag::error("T0077", e.to_string()))?;
         Ok(RcArcValue {
@@ -604,6 +664,7 @@ pub(crate) fn arc_value(
                 pi,
                 output: t.output,
                 crossing,
+                ccs_far: None,
             }),
         })
     } else {
@@ -652,6 +713,7 @@ mod tests {
             pi,
             output: t.output,
             crossing: gate.root_crossing,
+            ccs_far: None,
         };
         let bits = |v: (f64, f64)| (v.0.to_bits(), v.1.to_bits());
         let plain = |pi: Pi, t: rc::Thresholds| {

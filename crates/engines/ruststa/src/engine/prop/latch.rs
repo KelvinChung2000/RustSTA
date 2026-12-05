@@ -13,6 +13,7 @@ use rusteda_compute::timing::{ArcClass, LutDesc, NONE, TagMapRec};
 use rusteda_core::job::Diag;
 
 use super::clocks::ideal::IdealClockModel;
+use super::clocks::propagated::ClockPoint;
 use super::clocks::{ClockModel, SENSE_NEG, SENSE_POS};
 use super::cppr::Cppr;
 use super::exceptions::{AnalysisKind, ExceptionContext, PathAnalysisResolution};
@@ -220,14 +221,20 @@ pub fn compute_latch_window<C: Cppr>(
         Some(ch.data_pin),
         true,
     );
-    let cppr = if launch_tag.clock == capture_clock {
-        cppr_model.credit(capture_clock, ch.clock_pin, ch.clock_pin)
-    } else {
-        0.0
+    let cppr = |edge, tr| {
+        cppr_model.credit_tag(
+            launch_tag,
+            ClockPoint {
+                clock: capture_clock,
+                pin: ch.clock_pin,
+                edge,
+                tr,
+            },
+            true,
+        )
     };
-
-    let r_open = d_open + open_arr.latency - u_s + cppr;
-    let r_close_unsetup = d_close + close_arr.latency - u_s + cppr;
+    let r_open = d_open + open_arr.latency - u_s + cppr(e_open, open_pin_edge);
+    let r_close_unsetup = d_close + close_arr.latency - u_s + cppr(e_close, ch.edge);
     let max_borrow = resolve_max_time_borrow(
         constraints,
         ch.inst,
@@ -491,10 +498,47 @@ pub fn lower_corner_with_derates<'l>(
     latch_tables: Option<&LatchSlewTables>,
     wire_records: bool,
 ) -> Result<LoweredCorner<'l>, Diag> {
+    lower_corner_with_models(
+        netview,
+        graph,
+        lib,
+        net_loads,
+        ntags,
+        starts,
+        launch_slews,
+        launch_drives,
+        &FxHashMap::default(),
+        latch_maps,
+        wire_model,
+        max_state_bytes,
+        derates,
+        latch_tables,
+        wire_records,
+    )
+}
+
+pub(crate) fn lower_corner_with_models<'l>(
+    netview: &NetlistView<'_>,
+    graph: &TimingGraph,
+    lib: &'l TimingLib,
+    net_loads: &NetLoads,
+    ntags: u32,
+    starts: rusteda_compute::timing::StartRows,
+    launch_slews: &FxHashMap<NodeId, [f64; 4]>,
+    launch_drives: &FxHashMap<NodeId, [Option<(f64, f64)>; 4]>,
+    ccs_drives: &FxHashMap<NodeId, [Option<crate::engine::delay::ccs::CcsDrive>; 4]>,
+    latch_maps: &ArcTagMaps,
+    wire_model: &dyn WireModel,
+    max_state_bytes: u64,
+    derates: crate::engine::delay::derate::TimingDerate,
+    latch_tables: Option<&LatchSlewTables>,
+    wire_records: bool,
+) -> Result<LoweredCorner<'l>, Diag> {
     let mut lowered =
         LoweredCorner::lower(netview, graph, lib, net_loads, ntags, starts, latch_maps)?;
     pin_latch_gq_slews_with(graph, launch_slews, &mut lowered, latch_tables);
     lowered.start_drives = launch_drives.clone();
+    lowered.start_ccs_drives = ccs_drives.clone();
     lowered.derates = derates;
     if wire_records {
         lowered.set_wire_model(graph, netview, wire_model, lib, max_state_bytes)?;

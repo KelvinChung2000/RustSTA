@@ -474,6 +474,13 @@ impl Command {
     }
 }
 
+/// Transition policy for common path pessimism removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CpprModeArg {
+    SameTransition,
+    SamePin,
+}
+
 /// Arguments for `ruststa run` (`STA-REQ-0502` to `STA-REQ-0509`).
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
@@ -484,6 +491,50 @@ pub struct RunArgs {
     /// Corner name(s) to analyze (repeatable; defaults to all corners in the revision).
     #[arg(long = "corner", value_delimiter = ',', value_name = "NAME")]
     pub corners: Vec<String>,
+
+    /// Analyze a named PVT and RC pair. Repeat to select a matrix.
+    #[arg(
+        long = "scenario",
+        value_name = "NAME=PVT[:RC]",
+        conflicts_with = "corners"
+    )]
+    pub scenarios: Vec<String>,
+
+    /// Annotate a named RC corner from a SPEF source. Repeat for multiple RC corners.
+    #[arg(long = "rc-corner", value_name = "NAME=FILE")]
+    pub rc_corners: Vec<String>,
+
+    /// Annotate a corner from a raw SPEF source, including coupling records for SI.
+    #[arg(long = "spef-file", value_name = "CORNER=FILE")]
+    pub spef_files: Vec<String>,
+
+    /// Read and record timing constraints from this SDC file.
+    #[arg(long, value_name = "FILE")]
+    pub sdc: Option<PathBuf>,
+
+    /// Enable common path pessimism removal for propagated clocks (the default).
+    #[arg(long, conflicts_with = "no_cppr")]
+    pub cppr: bool,
+
+    /// Disable common path pessimism removal for propagated clocks.
+    #[arg(long)]
+    pub no_cppr: bool,
+
+    /// Require the same transition or only the same pin for CPPR.
+    #[arg(long, value_enum, default_value_t = CpprModeArg::SameTransition)]
+    pub cppr_mode: CpprModeArg,
+
+    /// Analyze switching-window overlap and capacitive coupling.
+    #[arg(long)]
+    pub crosstalk: bool,
+
+    /// Use Liberty CCS waveforms where available for extracted resistive nets.
+    #[arg(long)]
+    pub ccs: bool,
+
+    /// Supplement timing with raw Liberty CCS data from this file. Repeat for multiple libraries.
+    #[arg(long = "ccs-lib", value_name = "FILE")]
+    pub ccs_libs: Vec<PathBuf>,
 
     /// Propagation backend (`cpu`, `cuda`, `gpu`).
     #[arg(long = "backend", default_value = "cpu", value_name = "BACKEND")]

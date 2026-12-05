@@ -3,24 +3,41 @@
 
 //! Preparation and propagation of individual analysis corners.
 
+use std::sync::Arc;
+
 use super::{
     AnalysisOptions, ArcTagMaps, BackwardPass, CompiledConstraints, ConstantPropagation,
-    CornerAnalysis, CornerEndpoints, CornerId, CornerLibs, Ctx, Diag, DriveCellEffect,
+    CornerAnalysis, CornerEndpoints, CornerId, CornerLibs, Ctx, Diag, DriveCellEffect, ExactCppr,
     ExceptionContext, FrozenNetlist, FxHashMap, Ideal, IdealClockModel, KeepLowered,
-    LatchSlewTables, Library, LimitInputs, LoweredCorner, NetLoads, NetlistView, NoCppr, NodeId,
+    LatchSlewTables, Library, LimitInputs, LoweredCorner, NetLoads, NetlistView, NodeId,
     NodeOrdered, PhaseClock, Propagation, PropagationRecord, RangeTracker, RelationTable,
     ResolvedWireModel, STATE_BYTES_PER_NODE_TAG, SeededStarts, Spef, TagTable, TimingGraph,
     TimingLib, WireModelOption, add_latch_gq_slew_tables, build_latch_tag_maps,
     build_net_load_overrides, build_start_rows, build_wireload_config, check_corner_limits,
     check_max_transitions, discover_gating_sites, evaluate_all_checks, into_owned_lowered, lower,
-    lower_corner_with_derates, propagate_forward_cone, static_transitions,
+    lower_corner_with_models, propagate_forward_cone, static_transitions,
 };
+
+use crate::engine::delay::{
+    crosstalk::{CapAdjustments, CrosstalkReport, SiNetwork},
+    load::NetLoadOverrides,
+};
+use rusteda_formats::spef;
+
+#[derive(Debug)]
+struct SiInput {
+    network: SiNetwork,
+    raw: Arc<spef::Spef>,
+    overrides: NetLoadOverrides,
+    voltage: f64,
+}
 
 /// The analysis of one corner up to its lowered problem: steps 1 to 7 of [`analyze_one_corner`].
 struct CornerSetup<'l> {
     wire_model: ResolvedWireModel,
     net_loads: NetLoads,
     clock_model: IdealClockModel,
+    cppr: ExactCppr,
     tags: TagTable,
     exceptions: ExceptionContext,
     launch_slews: FxHashMap<NodeId, [f64; 4]>,
@@ -52,6 +69,17 @@ fn setup_corner<'l>(
         options,
         wires,
     )?;
+    let (prep, _) = iterate_si(
+        prep,
+        corner_id,
+        corner_name,
+        lib,
+        netview,
+        graph,
+        constraints,
+        options,
+        Ctx::NONE,
+    )?;
     setup_prepared_corner(lib, netview, graph, constraints, options, prep, true)
 }
 
@@ -63,6 +91,7 @@ pub(super) struct CornerWires {
     net_loads: NetLoads,
     diags: Vec<Diag>,
     extracted: bool,
+    si: Option<SiInput>,
 }
 
 pub(super) fn wire_corner(
@@ -95,6 +124,7 @@ pub(super) fn wire_corner(
         constraints,
         wire_model.is_ideal() || corner_rc.is_some(),
     );
+    let mut si = None;
     if let Some(input) = corner_rc {
         if options.wire_model != WireModelOption::Auto {
             return Err(Diag::error(
@@ -112,14 +142,48 @@ pub(super) fn wire_corner(
                 ),
             )
         })?;
-        let bound = Spef::bind(&data, netview, lib, &load_overrides, max)?;
-        // The corner no longer reads the parsed extraction.
-        drop(data);
-        input.bound();
+        let network = if options.crosstalk {
+            match input.couplings() {
+                Some(caps) => {
+                    Some(SiNetwork::bind(caps, &data, netview)?).filter(|n| !n.is_empty())
+                }
+                None if input.coupling_records() > 0 => {
+                    return Err(Diag::error(
+                        "T0081",
+                        "crosstalk needs the raw SPEF coupling records for this corner",
+                    ));
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let adjustments = network.as_ref().map(|n| n.adjustments(None));
+        let bound = Spef::bind_adjusted(
+            &data,
+            netview,
+            lib,
+            &load_overrides,
+            max,
+            adjustments.as_ref(),
+        )?;
+        if let Some(network) = network {
+            let voltage = corner_libs
+                .first()
+                .and_then(|lib| lib.nom_voltage)
+                .filter(|&v| v.is_finite() && v > 0.0)
+                .unwrap_or(1.0);
+            si = Some(SiInput {
+                network,
+                raw: data,
+                overrides: load_overrides.clone(),
+                voltage,
+            });
+        }
         diags.clear();
         diags.extend(bound.topology().diagnostics(corner_name));
         wire_model = ResolvedWireModel::Extracted(bound);
-        if input.coupling_records() > 0 {
+        if !options.crosstalk && input.coupling_records() > 0 {
             diags.push(Diag::warning(
                 "T0074",
                 "inter-net coupling grounded at factor 1; crosstalk not analyzed",
@@ -132,6 +196,7 @@ pub(super) fn wire_corner(
         net_loads,
         diags,
         extracted: corner_rc.is_some(),
+        si,
     })
 }
 
@@ -139,7 +204,7 @@ pub(super) fn wire_corner(
 /// prepared, when the memory budget of the corners running at once has no room for it.
 pub(super) enum CornerRun {
     Analyzed(Box<(CornerAnalysis, PropagationRecord)>),
-    Deferred(Box<(TimingLib, CornerPrep)>),
+    Deferred(Box<(Arc<TimingLib>, CornerPrep)>),
 }
 
 /// Steps 1 to 4 of a corner's setup: [`CornerWires`], the clock network, the tag table and the
@@ -150,12 +215,14 @@ pub(super) struct CornerPrep {
     wire_model: ResolvedWireModel,
     net_loads: NetLoads,
     clock_model: IdealClockModel,
+    cppr: ExactCppr,
     tags: TagTable,
     exceptions: ExceptionContext,
     diags: Vec<Diag>,
     /// The estimated propagation state of the corner without the parsed parasitics that every
     /// corner counts ([`parasitic_state_bytes`]).
     pub(super) own_state_bytes: u64,
+    si: Option<SiInput>,
 }
 
 /// The parsed parasitics of every analyzed corner, which can stay resident while any corner is
@@ -184,6 +251,7 @@ fn prepare_corner(
         net_loads,
         mut diags,
         extracted,
+        si,
     } = wires;
 
     // 3. Build ideal clock network (`STA-REQ-0200`).
@@ -201,6 +269,14 @@ fn prepare_corner(
     // 4. Initialize the tag table and the timing exceptions (`STA-REQ-0217`, `STA-REQ-0220`,
     // `STA-REQ-0271`).
     let mut tags = TagTable::for_clocks_with_budget(constraints.clocks.len(), options.tag_budget)?;
+    let cppr = ExactCppr::new(
+        clock_model.propagated().filter(|_| options.cppr).cloned(),
+        options.cppr_mode,
+        options
+            .resources
+            .max_cppr_cache_entries
+            .min((options.max_state_bytes / 4096) as usize),
+    );
     let (exceptions, exc_diags) =
         ExceptionContext::build(netview, graph, constraints, &clock_model, &mut tags)?;
     if corner_id.index() == 0 {
@@ -231,6 +307,11 @@ fn prepare_corner(
                 0
             },
         );
+    let own_state_bytes = if si.is_some() {
+        own_state_bytes.saturating_mul(2)
+    } else {
+        own_state_bytes
+    };
     let state_bytes = own_state_bytes.saturating_add(parasitic_state_bytes(options));
     if state_bytes > options.max_state_bytes {
         let gib = |b: u64| b as f64 / f64::from(1u32 << 30);
@@ -251,15 +332,17 @@ fn prepare_corner(
         wire_model,
         net_loads,
         clock_model,
+        cppr,
         tags,
         exceptions,
         diags,
         own_state_bytes,
+        si,
     })
 }
 
 /// Steps 5 to 7 of a corner's setup, after [`prepare_corner`]; with `wire_records` the lowered
-/// problem keeps the wire records of its extracted net arcs (`lower_corner_with_derates`).
+/// problem keeps the wire records of its extracted net arcs (`lower_corner_with_models`).
 fn setup_prepared_corner<'l>(
     lib: &'l TimingLib,
     netview: &NetlistView<'_>,
@@ -315,7 +398,7 @@ fn start_prepared_corner(
         graph,
         constraints,
         &prep.clock_model,
-        &NoCppr,
+        &prep.cppr,
         &prep.tags,
         &mut prep.exceptions,
     )?;
@@ -349,16 +432,18 @@ fn lower_started_corner<'l>(
         wire_model,
         net_loads,
         clock_model,
+        cppr,
         tags,
         exceptions,
         diags,
         own_state_bytes: _,
+        si: _,
     } = prep;
 
     // 7. Lower onto `rusteda_compute::timing` and pin latch `G -> Q` slews (`STA-REQ-0222`,
     // `STA-REQ-0401`).
     let ntags = tags.len().max(1) as u32;
-    let lowered = lower_corner_with_derates(
+    let lowered = lower_corner_with_models(
         netview,
         graph,
         lib,
@@ -367,6 +452,7 @@ fn lower_started_corner<'l>(
         start_build.rows,
         &start_build.launch_slews,
         &start_build.launch_drives,
+        &start_build.launch_ccs_drives,
         &latch_maps,
         &wire_model,
         options.max_state_bytes,
@@ -379,6 +465,7 @@ fn lower_started_corner<'l>(
         wire_model,
         net_loads,
         clock_model,
+        cppr,
         tags,
         exceptions,
         launch_slews: start_build.launch_slews,
@@ -405,19 +492,29 @@ pub fn lower_corners(
             "one corner with a compiled library view per corner is required",
         )]);
     }
-    let corner_lib_slices: Vec<&[Library]> = corners.iter().map(|c| c.libs).collect();
+    let mut supplemental;
+    let timing_libs = if options.ccs_libs.is_empty() && options.ccs_corner_libs.is_empty() {
+        timing_libs
+    } else {
+        supplemental = timing_libs.to_vec();
+        crate::engine::delay::ccs::attach_libraries(&mut supplemental, options)
+            .map_err(|d| vec![d])?;
+        &supplemental
+    };
+    let planned = options.scenario_corners(corners).map_err(|d| vec![d])?;
+    let corner_lib_slices: Vec<&[Library]> = planned.iter().map(|(c, _)| c.libs).collect();
     let netview = NetlistView::with_corners(netlist, &corner_lib_slices)
         .map_err(|e| vec![Diag::error(e.code(), e.to_string())])?;
-    let mut graph = TimingGraph::build(&netview, corners[0].libs)
+    let mut graph = TimingGraph::build(&netview, planned[0].0.libs)
         .map_err(|e| vec![Diag::error(e.code(), e.to_string())])?;
-    ConstantPropagation::apply(&netview, corners[0].libs, Some(constraints), &mut graph);
-    let mut lowered = Vec::with_capacity(corners.len());
-    for (idx, (cl, tlib)) in corners.iter().zip(timing_libs).enumerate() {
+    ConstantPropagation::apply(&netview, planned[0].0.libs, Some(constraints), &mut graph);
+    let mut lowered = Vec::with_capacity(planned.len());
+    for (idx, (cl, pvt)) in planned.iter().enumerate() {
         let setup = setup_corner(
             CornerId(idx as u32),
             cl.name,
             cl.libs,
-            tlib,
+            &timing_libs[*pvt],
             &netview,
             &graph,
             constraints,
@@ -466,7 +563,7 @@ pub(super) fn analyze_one_corner(
     corner_id: CornerId,
     corner_name: &str,
     corner_libs: &[Library],
-    lib: TimingLib,
+    lib: Arc<TimingLib>,
     netview: &NetlistView<'_>,
     graph: &TimingGraph,
     constant: &[bool],
@@ -508,13 +605,169 @@ pub(super) fn analyze_one_corner(
     )
 }
 
+fn si_forward(
+    prep: &CornerPrep,
+    lib: &TimingLib,
+    view: &NetlistView<'_>,
+    graph: &TimingGraph,
+    constraints: &CompiledConstraints,
+    options: &AnalysisOptions,
+    ctx: Ctx<'_>,
+) -> Result<lower::LoweredResult, Diag> {
+    let seeds = build_start_rows(
+        view,
+        graph,
+        lib,
+        constraints,
+        &prep.clock_model,
+        &prep.tags,
+        &prep.exceptions,
+        &prep.net_loads,
+        &constraints.timing_derate,
+    )?;
+    let maps = build_latch_tag_maps(
+        graph,
+        constraints,
+        &prep.clock_model,
+        &prep.cppr,
+        &prep.tags,
+        &mut prep.exceptions.clone(),
+    )?;
+    let lowered = lower_corner_with_models(
+        view,
+        graph,
+        lib,
+        &prep.net_loads,
+        prep.tags.ntags_for_compute(),
+        seeds.rows,
+        &seeds.launch_slews,
+        &seeds.launch_drives,
+        &seeds.launch_ccs_drives,
+        &maps,
+        &prep.wire_model,
+        options.max_state_bytes,
+        constraints.timing_derate,
+        None,
+        false,
+    )?;
+    lowered
+        .propagate(options.backend, options.precision, ctx)
+        .map_err(|e| lower::compute_error_diag(&e))
+}
+
+fn iterate_si(
+    mut prep: CornerPrep,
+    corner: CornerId,
+    name: &str,
+    lib: &TimingLib,
+    view: &NetlistView<'_>,
+    graph: &TimingGraph,
+    constraints: &CompiledConstraints,
+    options: &AnalysisOptions,
+    ctx: Ctx<'_>,
+) -> Result<(CornerPrep, Vec<CrosstalkReport>), Diag> {
+    let Some(si) = prep.si.take() else {
+        return Ok((prep, Vec::new()));
+    };
+    let iterations = options.resources.max_si_iterations;
+    let work = (graph.num_nodes() as u64 + graph.arcs().len() as u64)
+        .saturating_add(si.network.window_probes() as u64)
+        .saturating_mul(prep.tags.ntags_for_compute() as u64)
+        .saturating_mul(iterations.saturating_add(1) as u64);
+    if iterations == 0 || work > options.max_state_bytes / 8 {
+        return Err(Diag::error("T0081", "crosstalk iteration budget exceeded"));
+    }
+    let base_wire = prep.wire_model.clone();
+    let base = si_forward(&prep, lib, view, graph, constraints, options, ctx)?;
+    let mut current = None;
+    let mut caps = si.network.adjustments(None);
+    let bind = |adjustments: &CapAdjustments| {
+        let wire_model = ResolvedWireModel::Extracted(Spef::bind_adjusted(
+            &si.raw,
+            view,
+            lib,
+            &si.overrides,
+            options.max_state_bytes,
+            Some(adjustments),
+        )?);
+        let net_loads = NetLoads::compute(view.frozen(), lib, &wire_model, &si.overrides);
+        prepare_corner(
+            corner,
+            name,
+            lib,
+            view,
+            graph,
+            constraints,
+            options,
+            CornerWires {
+                wire_model,
+                net_loads,
+                diags: Vec::new(),
+                extracted: true,
+                si: None,
+            },
+        )
+    };
+    let diags = std::mem::take(&mut prep.diags);
+    let mut converged = false;
+    for _ in 0..iterations {
+        let windows = si.network.windows(
+            graph,
+            constraints,
+            &prep.tags,
+            current.as_ref().unwrap_or(&base),
+        );
+        let proposal = si.network.adjustments(Some(&windows));
+        let same = proposal.iter().all(|(net, nodes)| {
+            nodes.iter().all(|(node, delta)| {
+                delta
+                    .iter()
+                    .zip(caps[net][node])
+                    .all(|(a, b)| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0))
+            })
+        });
+        if same {
+            converged = true;
+            break;
+        }
+        caps = proposal;
+        prep = bind(&caps)?;
+        current = Some(si_forward(
+            &prep,
+            lib,
+            view,
+            graph,
+            constraints,
+            options,
+            ctx,
+        )?);
+    }
+    prep.diags = diags;
+    if !converged {
+        prep.diags.push(Diag::warning(
+            "T0082",
+            format!("crosstalk in '{name}' reached its iteration limit ({iterations})"),
+        ));
+    }
+    let reports = si.network.reports(
+        view,
+        &base_wire,
+        graph,
+        &base,
+        current.as_ref().unwrap_or(&base),
+        &prep.tags,
+        si.voltage,
+    );
+    Ok((prep, reports))
+}
+
 /// Steps 5 to 12 of the analysis of a corner, after [`start_corner`]; `clock` times its setup.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_prepared_corner(
     clock: PhaseClock<'_>,
     corner_id: CornerId,
     corner_name: &str,
-    mut lib: TimingLib,
+    mut lib: Arc<TimingLib>,
     netview: &NetlistView<'_>,
     graph: &TimingGraph,
     constant: &[bool],
@@ -526,6 +779,17 @@ pub(super) fn analyze_prepared_corner(
     prep: CornerPrep,
     record: &mut PropagationRecord,
 ) -> Result<CornerAnalysis, Diag> {
+    let (prep, crosstalk) = iterate_si(
+        prep,
+        corner_id,
+        corner_name,
+        &lib,
+        netview,
+        graph,
+        constraints,
+        options,
+        ctx,
+    )?;
     let netlist = netview.frozen();
     // 5. to 7. Start rows, latch maps and lowering, after the wire model, loads, clocks, tags and
     // exceptions of the preparation.
@@ -533,6 +797,7 @@ pub(super) fn analyze_prepared_corner(
         wire_model,
         net_loads,
         clock_model,
+        cppr,
         tags,
         mut exceptions,
         launch_slews,
@@ -544,8 +809,20 @@ pub(super) fn analyze_prepared_corner(
         let starts = start_prepared_corner(&lib, netview, graph, constraints, prep)?;
         // The scalar transition tables of the latch `D -> Q` arcs are added to the corner's own
         // bank, which its lowered problem borrows, instead of to a copy of the whole bank.
-        let latch_tables =
-            add_latch_gq_slew_tables(graph, &starts.start_build.launch_slews, &mut lib.lut_bank);
+        let latch_tables = if graph
+            .arcs()
+            .iter()
+            .enumerate()
+            .any(|(i, a)| a.kind.is_latch_data() && !graph.is_arc_disabled(i))
+        {
+            add_latch_gq_slew_tables(
+                graph,
+                &starts.start_build.launch_slews,
+                &mut Arc::make_mut(&mut lib).lut_bank,
+            )
+        } else {
+            LatchSlewTables::default()
+        };
         lower_started_corner(
             &lib,
             netview,
@@ -676,7 +953,7 @@ pub(super) fn analyze_prepared_corner(
         &lib,
         constraints,
         &clock_model,
-        &NoCppr,
+        &cppr,
         &tags,
         &mut exceptions,
         &gating_sites,
@@ -722,6 +999,13 @@ pub(super) fn analyze_prepared_corner(
     let mut ca = CornerAnalysis {
         corner_id,
         corner_name: corner_name.to_string(),
+        scenario: options
+            .scenarios
+            .iter()
+            .find(|spec| spec.name == corner_name)
+            .cloned(),
+        cppr_enabled: options.cppr && clock_model.propagated().is_some(),
+        crosstalk,
         lib,
         wire_model,
         net_loads,

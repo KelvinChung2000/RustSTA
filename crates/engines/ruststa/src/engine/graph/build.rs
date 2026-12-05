@@ -735,6 +735,75 @@ impl TimingGraph {
         self.disabled_launches[launch_idx].is_some()
     }
 
+    /// Clock source propagation may follow a flip-flop's clock-to-output arc. Include
+    /// just the enabled launches in the cone to the generated clock targets.
+    pub(crate) fn generated_source_graph(
+        &self,
+        source: NodeId,
+        targets: &[NodeId],
+        combinational: bool,
+        clock_roots: &[bool],
+    ) -> Result<Self, rusteda_core::diag::Diag> {
+        let mut graph = self.clone();
+        let mut to_targets = vec![false; self.n_nodes];
+        let mut launches = vec![Vec::new(); self.n_nodes];
+        if !combinational {
+            for (i, launch) in self.launches.iter().enumerate() {
+                if !self.is_launch_disabled(i) {
+                    launches[launch.out_pin.index()].push(launch);
+                }
+            }
+        }
+        let mut stack = targets.to_vec();
+        while let Some(node) = stack.pop() {
+            if std::mem::replace(&mut to_targets[node.index()], true) || node == source {
+                continue;
+            }
+            if clock_roots[node.index()] && !targets.contains(&node) {
+                continue;
+            }
+            for &ai in self.incoming(node) {
+                let arc = self.arcs[ai as usize];
+                if !arc.kind.is_latch_data() {
+                    stack.push(arc.src);
+                }
+            }
+            for launch in &launches[node.index()] {
+                stack.push(launch.clock_pin);
+                graph.arcs.push(GraphArc {
+                    src: launch.clock_pin,
+                    dst: launch.out_pin,
+                    sense: launch.sense,
+                    kind: ArcKind::Comb {
+                        inst: launch.inst,
+                        lib_arc: launch.lib_arc,
+                        outs: [true; 2],
+                    },
+                });
+                graph.disabled.push(None);
+            }
+        }
+        for (arc, disabled) in graph.arcs.iter().zip(&mut graph.disabled) {
+            if (clock_roots[arc.src.index()] && arc.src != source && !targets.contains(&arc.src))
+                || arc.dst == source
+                || arc.kind.is_latch_data()
+            {
+                *disabled = Some(DisableReason::UserDisabled);
+            }
+        }
+        let (off, arcs, mut indeg) =
+            build_out_csr_and_indeg(graph.n_nodes, &graph.arcs, &graph.disabled);
+        let (_, visited) = kahn_longest_paths(graph.n_nodes, &graph.arcs, &off, &arcs, &mut indeg);
+        if visited != graph.n_nodes {
+            return Err(rusteda_core::diag::Diag::error(
+                "T0075",
+                "cycle in generated clock source path",
+            ));
+        }
+        graph.relevelize();
+        Ok(graph)
+    }
+
     /// Disables launch arc `launch_idx` with `reason` (unless already disabled).
     #[inline]
     pub fn disable_launch(&mut self, launch_idx: usize, reason: DisableReason) {

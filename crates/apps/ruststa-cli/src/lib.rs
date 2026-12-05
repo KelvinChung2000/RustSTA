@@ -15,6 +15,7 @@ mod power;
 pub mod report;
 pub mod report_limits;
 pub mod run;
+pub mod run_inputs;
 pub mod store_build;
 pub mod update;
 pub mod whatif;

@@ -3,13 +3,14 @@
 
 //! Physical RC binding, Elmore moments and passive pi loads (STA-REQ-0702 to STA-REQ-0706).
 //! Bounded waveform lowering adds charge-matched loads and threshold/slew response.
-//! Grounded coupling only; no CCS or crosstalk claim. Resistor loops are solved on the nodal
-//! conductance system (STA-REQ-0730); components without a resistive path to the driver join it
-//! (STA-REQ-0731).
+//! Coupling is grounded by default. SI can adjust the grounded values per transition and bound
+//! before reduction. Resistor loops are solved on the nodal conductance system (STA-REQ-0730);
+//! components without a resistive path to the driver join it (STA-REQ-0731).
 
 mod mesh;
 mod tree;
 
+use super::crosstalk::{CapAdjustments, SpefCouplings};
 use super::load::{NetLoadOverrides, map_netlist_cell_pins};
 use super::wire::{DriverLoad, WireModel};
 use crate::engine::input::libview::TimingLib;
@@ -35,6 +36,7 @@ pub struct ParasiticInput {
     release_after_bind: bool,
     estimated_state_bytes: u64,
     coupling_records: usize,
+    couplings: Option<std::sync::Arc<SpefCouplings>>,
 }
 
 impl ParasiticInput {
@@ -44,6 +46,7 @@ impl ParasiticInput {
             corner: corner.into(),
             estimated_state_bytes: data.estimated_state_bytes(),
             coupling_records: data.coupling_records,
+            couplings: None,
             data: std::sync::Mutex::new(Some(data)),
             release_after_bind: false,
         }
@@ -59,6 +62,20 @@ impl ParasiticInput {
             release_after_bind: true,
             ..Self::new(corner, data)
         }
+    }
+
+    /// Attach the inter-net relationships from the same raw extraction.
+    #[must_use]
+    pub fn with_couplings(mut self, couplings: SpefCouplings) -> Self {
+        self.estimated_state_bytes = self
+            .estimated_state_bytes
+            .saturating_add(couplings.estimated_state_bytes());
+        self.couplings = Some(std::sync::Arc::new(couplings));
+        self
+    }
+
+    pub(crate) fn couplings(&self) -> Option<&SpefCouplings> {
+        self.couplings.as_deref()
     }
 
     /// The extraction; `None` once an analysis has released it.
@@ -99,6 +116,7 @@ impl Clone for ParasiticInput {
             release_after_bind: self.release_after_bind,
             estimated_state_bytes: self.estimated_state_bytes,
             coupling_records: self.coupling_records,
+            couplings: self.couplings.clone(),
         }
     }
 }
@@ -109,6 +127,7 @@ impl PartialEq for ParasiticInput {
             && self.release_after_bind == other.release_after_bind
             && self.estimated_state_bytes == other.estimated_state_bytes
             && self.coupling_records == other.coupling_records
+            && self.couplings == other.couplings
             && self.data() == other.data()
     }
 }
@@ -196,7 +215,7 @@ pub(super) fn error(message: impl Into<String>) -> Diag {
 }
 
 /// Convert format dividers/escapes to the database's canonical hierarchy syntax.
-fn canonical(raw: &str, source: &format::Spef, pin: bool) -> String {
+pub(super) fn canonical(raw: &str, source: &format::Spef, pin: bool) -> String {
     let mut out = String::new();
     let mut segment = String::new();
     let mut escaped = false;
@@ -234,6 +253,17 @@ impl Spef {
         lib: &TimingLib,
         loads: &NetLoadOverrides,
         max_state_bytes: u64,
+    ) -> Result<Self, Diag> {
+        Self::bind_adjusted(source, view, lib, loads, max_state_bytes, None)
+    }
+
+    pub(crate) fn bind_adjusted(
+        source: &format::Spef,
+        view: &NetlistView<'_>,
+        lib: &TimingLib,
+        loads: &NetLoadOverrides,
+        max_state_bytes: u64,
+        adjustments: Option<&CapAdjustments>,
     ) -> Result<Self, Diag> {
         let estimate = source
             .estimated_state_bytes()
@@ -306,6 +336,22 @@ impl Spef {
                 return Err(error(format!("SPEF net {name} needs exactly one driver")));
             }
             let mut caps: Vec<[f64; 4]> = net.nodes.caps().iter().map(|&c| [c; 4]).collect();
+            if let Some(changes) = adjustments.and_then(|m| m.get(&net.name)) {
+                let mut matched = 0;
+                for (i, cap) in caps.iter_mut().enumerate() {
+                    if let Some(delta) = changes.get(net.nodes.name(i)) {
+                        matched += 1;
+                        for (c, d) in cap.iter_mut().zip(delta) {
+                            *c = (*c + d).max(0.0);
+                        }
+                    }
+                }
+                if matched != changes.len() {
+                    return Err(super::crosstalk::error(format!(
+                        "coupled node is missing from SPEF net '{name}'"
+                    )));
+                }
+            }
             let mut connections = Vec::with_capacity(net.connections.len());
             let mut connected = BTreeSet::new();
             let mut root = None;

@@ -37,6 +37,7 @@ use ruststa::engine::types::NodeId;
 use crate::args::{PrecisionArg, StoreArg, WireModelArg};
 use crate::memory::ReleaseAtPhaseEnds;
 use crate::phases::PhaseLog;
+use crate::run_inputs::{RunInputs, ccs_sources, read_spef};
 use ruststa::engine::store::from_analysis::{
     StoreInput, build_store_from_analysis_with_ctx, build_store_from_required, check_store_tables,
 };
@@ -63,6 +64,7 @@ pub struct StaRunOptions {
     /// Run the corners at once with one worker thread per corner (`--concurrent-corners`,
     /// `STA-REQ-0024`).
     pub concurrent_corners: bool,
+    pub inputs: RunInputs,
 }
 
 /// Code of an analysis whose wire model is not the required one (`STA-REQ-0821`).
@@ -137,6 +139,13 @@ pub struct AnalysisTables {
     pub metrics: JsonObject,
 }
 
+/// SI rows grouped by timing corner in evaluation order.
+#[derive(Debug, serde::Serialize)]
+pub struct CornerCrosstalk {
+    pub corner: String,
+    pub victims: Vec<ruststa::engine::delay::crosstalk::CrosstalkReport>,
+}
+
 /// The timing table of an analysis and its envelope headers, without its pin limit table, which
 /// [`run_sta_on_revision_with`] and [`tables_of_analysis_with`] hand over before the timing table
 /// is built.
@@ -144,6 +153,7 @@ pub struct AnalysisTables {
 pub struct TimingTables {
     /// The timing table.
     pub store: StaStoreData,
+    pub crosstalk: Vec<CornerCrosstalk>,
     /// Envelope `scope`.
     pub scope: JsonObject,
     /// Envelope `completeness`.
@@ -279,7 +289,12 @@ pub fn load_sdc_from_revision(rev: &Revision) -> Result<(Sdc, String), Error> {
                 },
             )
         })?;
-        let (sdc_model, _) = sdc::read_str(&text);
+        let source = sdc::Source::new(table_path.to_string_lossy(), &text);
+        let sdc_model = ruststa::engine::input::constr::read_sdc(
+            &source,
+            &sdc::Env::default(),
+            &sdc::Limits::default(),
+        );
         return Ok((sdc_model, text));
     }
 
@@ -414,12 +429,17 @@ pub fn analysis_settings(
         precision,
         wire_model: WireModelOption::Auto,
         parasitics: Vec::new(),
+        scenarios: opts.inputs.scenarios.clone(),
+        cppr: !opts.inputs.no_cppr,
+        cppr_mode: opts.inputs.cppr_mode,
+        crosstalk: opts.inputs.crosstalk,
         tag_budget: DEFAULT_TAG_BUDGET,
         max_state_bytes: (opts.max_state_gib * f64::from(1u32 << 30)) as u64,
         max_limit_rows: opts.max_limit_rows,
         pulse_rules: opts.pulse_rules,
         clock_limits: opts.clock_limits,
         concurrent_corners: opts.concurrent_corners,
+        ..AnalysisOptions::default()
     };
     Ok((
         analysis_opts,
@@ -587,6 +607,15 @@ pub fn tables_of_analysis_with(
         })?;
     Ok(TimingTables {
         store: store_data,
+        crosstalk: analysis
+            .corners
+            .iter()
+            .filter(|ca| !ca.crosstalk.is_empty())
+            .map(|ca| CornerCrosstalk {
+                corner: ca.corner_name.clone(),
+                victims: ca.crosstalk.clone(),
+            })
+            .collect(),
         scope: scope_obj,
         completeness: comp_obj,
         metrics: metrics_obj,
@@ -617,7 +646,9 @@ pub fn run_sta_on_revision_with(
 ) -> Result<TimingTables, Error> {
     let (mut analysis_opts, backend_scope_name, store_precision, store_mode) =
         analysis_settings(opts)?;
-    check_wire_model_inputs(rev, opts.require_wire_model, diags)?;
+    if opts.inputs.spef.is_empty() {
+        check_wire_model_inputs(rev, opts.require_wire_model, diags)?;
+    }
     let log = PhaseLog::get();
     let netlist_rbin: Rbin = PhaseLog::time(log, "open_netlist", || {
         rusteda_workspace::netlist::open_rev(rev)
@@ -625,22 +656,43 @@ pub fn run_sta_on_revision_with(
     let frozen: FrozenNetlist<'_> = PhaseLog::time(log, "decode_netlist", || {
         rusteda_workspace::netlist::decode(&netlist_rbin)
     })?;
-    let (sdc_model, _) = PhaseLog::time(log, "load_constraints", || load_sdc_from_revision(rev))?;
+    let loaded_sdc;
+    let sdc_model = if let Some(sdc) = &opts.inputs.sdc {
+        sdc
+    } else {
+        loaded_sdc = PhaseLog::time(log, "load_constraints", || load_sdc_from_revision(rev))?.0;
+        &loaded_sdc
+    };
+    let pvt_names = opts.inputs.pvt_names(&opts.corners);
     let corner_libs_owned = PhaseLog::time(log, "load_libraries", || {
-        load_corner_libraries(ws, rev, &opts.corners, diags)
+        load_corner_libraries(ws, rev, &pvt_names, diags)
     })?;
 
+    let analyzed_pvt: Vec<_> = corner_libs_owned
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    analysis_opts.ccs_libs = opts.inputs.ccs_libs.clone();
+    analysis_opts.ccs_corner_libs = ccs_sources(ws, rev, &analyzed_pvt, &opts.inputs);
     let corner_refs: Vec<CornerLibs<'_>> = corner_libs_owned
         .iter()
         .map(|(name, libs)| CornerLibs::new(name.as_str(), libs.as_slice()))
         .collect();
-    let analyzed: Vec<String> = corner_libs_owned.iter().map(|(n, _)| n.clone()).collect();
+    let rc_names: Vec<String> = if opts.inputs.scenarios.is_empty() {
+        corner_libs_owned.iter().map(|(n, _)| n.clone()).collect()
+    } else {
+        opts.inputs
+            .scenarios
+            .iter()
+            .filter_map(|s| s.rc_corner.clone())
+            .collect()
+    };
     analysis_opts.parasitics = PhaseLog::time(log, "load_parasitics", || {
-        load_parasitics_for_one_analysis(rev, &analyzed)
+        load_run_parasitics(rev, &rc_names, &opts.inputs, &analysis_opts.resources)
     })?;
 
     let compiled = PhaseLog::time(log, "compile_constraints", || {
-        compile_constraints(&sdc_model, &frozen, &corner_refs, diags)
+        compile_constraints(sdc_model, &frozen, &corner_refs, diags)
     })?;
     // The pages that each phase of the analysis frees go back to the system as it ends, so that
     // the arenas of the worker threads do not keep them through the phases that follow.
@@ -673,6 +725,21 @@ pub fn run_sta_on_revision_with(
     // table is built (AGENTS rule 9).
     drop(corner_refs);
     let corner_libs_owned = library_counts(corner_libs_owned);
+    let corner_libs_owned = if opts.inputs.scenarios.is_empty() {
+        corner_libs_owned
+    } else {
+        opts.inputs
+            .scenarios
+            .iter()
+            .map(|scenario| {
+                let (_, libs) = corner_libs_owned
+                    .iter()
+                    .find(|(name, _)| *name == scenario.pvt_corner)
+                    .expect("validated PVT corner");
+                (scenario.name.clone(), libs.clone())
+            })
+            .collect()
+    };
     check_wire_model(&analysis, opts.require_wire_model, diags)?;
     // The table reads the node-ordered propagation values of each corner; the level-ordered copy
     // is not read again, so it is released before the table is built (AGENTS rule 9: on OpenC910
@@ -915,6 +982,47 @@ pub fn resolve_node_name(
     None
 }
 
+fn load_run_parasitics(
+    rev: &Revision,
+    corners: &[String],
+    inputs: &RunInputs,
+    resources: &ruststa::engine::analysis::ResourceLimits,
+) -> Result<Vec<std::sync::Arc<ruststa::engine::delay::spef::ParasiticInput>>, Error> {
+    use ruststa::engine::delay::spef::ParasiticInput;
+    use std::sync::Arc;
+    let remaining: Vec<_> = corners
+        .iter()
+        .filter(|name| !inputs.spef.contains_key(*name))
+        .cloned()
+        .collect();
+    let mut parasitics = if remaining.is_empty() {
+        Vec::new()
+    } else {
+        load_parasitics_with(rev, &remaining, true, inputs.crosstalk.then_some(resources))?
+    };
+    let limits = rusteda_formats::spef::Limits::default();
+    for (name, path) in &inputs.spef {
+        if !corners.contains(name) {
+            return Err(Error::usage(format!("unused RC corner '{name}'")));
+        }
+        let source = read_spef(path, limits)?;
+        let normalized = crate::run_inputs::normalize_spef_cap_records(&source);
+        let parsed = rusteda_formats::spef::read(&normalized, limits)
+            .map_err(|e| Error::input_rejected(format!("{}: {e}", path.display())))?;
+        let mut input = ParasiticInput::released_after_bind(name, Arc::new(parsed));
+        if inputs.crosstalk {
+            let caps = ruststa::engine::delay::crosstalk::extract_spef_couplings(
+                source.as_bytes(),
+                resources,
+            )
+            .map_err(|e| Error::input_rejected(format!("{}: {}", e.code, e.message)))?;
+            input = input.with_couplings(caps);
+        }
+        parasitics.push(Arc::new(input));
+    }
+    Ok(parasitics)
+}
+
 /// The extracted parasitics of the corners `corners` of `rev`, from its `PARASIT` table: a
 /// version 1 table binds one corner, a version 2 table one source per corner (STA-REQ-0700,
 /// `STA-REQ-0820`, RCLI-REQ-0075). Only the requested corners are parsed; a requested corner
@@ -925,7 +1033,7 @@ pub fn load_parasitics(
     rev: &Revision,
     corners: &[String],
 ) -> Result<Vec<std::sync::Arc<ruststa::engine::delay::spef::ParasiticInput>>, Error> {
-    load_parasitics_with(rev, corners, false)
+    load_parasitics_with(rev, corners, false, None)
 }
 
 /// [`load_parasitics`] for one analysis, which releases each parsed extraction once it has
@@ -934,13 +1042,14 @@ pub fn load_parasitics_for_one_analysis(
     rev: &Revision,
     corners: &[String],
 ) -> Result<Vec<std::sync::Arc<ruststa::engine::delay::spef::ParasiticInput>>, Error> {
-    load_parasitics_with(rev, corners, true)
+    load_parasitics_with(rev, corners, true, None)
 }
 
 fn load_parasitics_with(
     rev: &Revision,
     corners: &[String],
     release_after_bind: bool,
+    si: Option<&ruststa::engine::analysis::ResourceLimits>,
 ) -> Result<Vec<std::sync::Arc<ruststa::engine::delay::spef::ParasiticInput>>, Error> {
     use rusteda_formats::spef::{CornerSetMetadata, Limits, Metadata};
     use ruststa::engine::delay::spef::ParasiticInput;
@@ -1022,11 +1131,28 @@ fn load_parasitics_with(
                 Arc::new(parsed.map_err(|e| Error::input_rejected(e.to_string()))?)
             }
         };
-        out.push(Arc::new(if release_after_bind {
+        let mut input = if release_after_bind {
             ParasiticInput::released_after_bind(corner, data)
         } else {
             ParasiticInput::new(corner, data)
-        }));
+        };
+        if let Some(resources) = si
+            && input.coupling_records() > 0
+        {
+            let rbin = rev.open_rbin("parasitics", "PARASIT", 1..=2)?;
+            if rbin.content_hash() != content_hash {
+                return Err(Error::input_rejected(
+                    "the PARASIT table changed while it was read",
+                ));
+            }
+            let caps = ruststa::engine::delay::crosstalk::extract_spef_couplings(
+                rbin.section_bytes(section)?,
+                resources,
+            )
+            .map_err(|e| Error::input_rejected(format!("{}: {}", e.code, e.message)))?;
+            input = input.with_couplings(caps);
+        }
+        out.push(Arc::new(input));
     }
     Ok(out)
 }

@@ -8,7 +8,7 @@
 //! latency (`set_clock_latency`), with the clock's ideal transition (`set_clock_transition`). The
 //! transition at a pin follows the sense of the clock network from the clock source to the pin.
 
-use super::propagated::PropagatedClocks;
+use super::{generated::GeneratedClock, propagated::PropagatedClocks};
 use rustc_hash::FxHashMap;
 use rusteda_formats::sdc::{EarlyLateScope, EdgeScope, MinMaxScope, SetupHoldScope};
 use std::sync::Arc;
@@ -22,6 +22,9 @@ use crate::engine::types::{An, ClockId, NodeId, Tr};
 #[derive(Debug, Clone)]
 pub struct IdealClockModel {
     propagated: Option<Arc<PropagatedClocks>>,
+    inherited_latency_ns: Vec<[[f64; 2]; 2]>,
+    inherited_slew_ns: Vec<[[f64; 2]; 2]>,
+    generated_source_senses: Vec<SenseBits>,
     /// Per-node list of `(ClockId, SenseBits)` reaching the node in the clock network.
     clock_sense: Vec<Vec<(ClockId, SenseBits)>>,
     /// The ideal clocks that reach a node only through arcs that logic values disable, for the
@@ -52,6 +55,7 @@ impl IdealClockModel {
         // 1. Trace positive/negative clock sense bits from each clock's source nodes across
         // enabled net and combinational arcs, skipping latch D -> Q arcs (`STA-REQ-0200`,
         // `STA-REQ-0217`).
+        let clock_roots = super::clock_roots(graph, constraints);
         let mut clock_sense: Vec<Vec<(ClockId, SenseBits)>> = vec![Vec::new(); n_nodes];
         for (ci, ck) in constraints.clocks.iter().enumerate() {
             let cid = ClockId(ci as u32);
@@ -66,7 +70,7 @@ impl IdealClockModel {
             while let Some((v, b)) = stack.pop() {
                 for &ai in graph.outgoing(v) {
                     let arc = &g_arcs[ai as usize];
-                    if arc.kind.is_latch_data() {
+                    if arc.kind.is_latch_data() || ck.sources.contains(&arc.dst) {
                         continue;
                     }
                     let nb = match arc.kind {
@@ -80,7 +84,9 @@ impl IdealClockModel {
                     let w = arc.dst.index();
                     if (bits[w] | nb) != bits[w] {
                         bits[w] |= nb;
-                        stack.push((arc.dst, bits[w]));
+                        if !clock_roots[w] {
+                            stack.push((arc.dst, bits[w]));
+                        }
                     }
                 }
             }
@@ -123,7 +129,10 @@ impl IdealClockModel {
                     let extra = logic_out.get(&v).map_or(&[][..], Vec::as_slice);
                     for &ai in graph.outgoing(v).iter().chain(extra) {
                         let arc = &g_arcs[ai as usize];
-                        if arc.kind.is_latch_data() || seen[arc.dst.index()] {
+                        if arc.kind.is_latch_data()
+                            || clock_roots[arc.dst.index()]
+                            || seen[arc.dst.index()]
+                        {
                             continue;
                         }
                         seen[arc.dst.index()] = true;
@@ -232,7 +241,10 @@ impl IdealClockModel {
             }
         }
 
-        Self {
+        let mut model = Self {
+            inherited_latency_ns: vec![[[0.0; 2]; 2]; n_clocks],
+            inherited_slew_ns: vec![[[0.0; 2]; 2]; n_clocks],
+            generated_source_senses: vec![SENSE_POS; n_clocks],
             clock_sense,
             logic_clocks,
             propagated: None,
@@ -241,7 +253,72 @@ impl IdealClockModel {
             transition_ns,
             pin_source_latency_ns,
             pin_network_latency_ns,
+        };
+        for &clock in constraints.generated_clocks.order() {
+            let generated = constraints
+                .generated_clocks
+                .get(clock)
+                .expect("generated order");
+            model.generated_source_senses[clock.index()] = model
+                .node_clocks(generated.source)
+                .iter()
+                .find(|&&(id, _)| id == generated.master)
+                .map_or(SENSE_POS, |&(_, bits)| bits);
+            for edge in Tr::ALL {
+                for an in An::ALL {
+                    let arrival = model.ideal_generated_source_arrival(clock, generated, edge, an);
+                    model.set_inherited(clock, edge, an, arrival);
+                }
+            }
         }
+        // An upstream clock reaches an explicit root for source-latency purposes.
+        // Downstream timing checks and launches use the clocks defined on that root.
+        for (i, &root) in clock_roots.iter().enumerate() {
+            if root {
+                let node = NodeId(i as u32);
+                model.clock_sense[i]
+                    .retain(|&(id, _)| constraints.clocks[id.index()].sources.contains(&node));
+            }
+        }
+        model
+    }
+
+    pub(crate) fn propagated(&self) -> Option<&Arc<PropagatedClocks>> {
+        self.propagated.as_ref()
+    }
+
+    pub(super) fn set_inherited(
+        &mut self,
+        clock: ClockId,
+        edge: Tr,
+        an: An,
+        arrival: ClockArrival,
+    ) {
+        self.inherited_latency_ns[clock.index()][an.index()][edge.index()] = arrival.latency;
+        self.inherited_slew_ns[clock.index()][an.index()][edge.index()] = arrival.slew;
+    }
+
+    pub(super) fn generated_source_senses(&self, clock: ClockId) -> SenseBits {
+        self.generated_source_senses[clock.index()]
+    }
+
+    pub(super) fn ideal_generated_source_arrival(
+        &self,
+        clock: ClockId,
+        generated: &GeneratedClock,
+        edge: Tr,
+        an: An,
+    ) -> ClockArrival {
+        let master_edge = generated.master_edges[edge.index()];
+        let tr =
+            super::pin_trs_for_source_edge(master_edge, self.generated_source_senses(clock))[0];
+        self.ideal_arrival(generated.master, master_edge, generated.source, tr, an)
+    }
+
+    pub(super) fn explicit_source_latency(&self, clock: ClockId, edge: Tr, an: An) -> f64 {
+        self.source_latency_ns
+            .get(clock.index())
+            .map_or(0.0, |t| t[an.index()][edge.index()])
     }
 
     pub(super) fn set_propagated(&mut self, clocks: Arc<PropagatedClocks>) {
@@ -274,9 +351,11 @@ impl IdealClockModel {
     #[inline]
     #[must_use]
     pub fn source_latency(&self, clock: ClockId, edge: Tr, an: An) -> f64 {
-        self.source_latency_ns
-            .get(clock.index())
-            .map_or(0.0, |t| t[an.index()][edge.index()])
+        self.explicit_source_latency(clock, edge, an)
+            + self
+                .inherited_latency_ns
+                .get(clock.index())
+                .map_or(0.0, |t| t[an.index()][edge.index()])
     }
 
     /// Network latency (ns) of `clock` at source edge `edge` in bound `an`.
@@ -331,6 +410,36 @@ impl IdealClockModel {
         self.transition_ns
             .get(clock.index())
             .map_or(0.0, |t| t[an.index()][tr.index()])
+            .max(
+                self.inherited_slew_ns
+                    .get(clock.index())
+                    .map_or(0.0, |t| t[an.index()][tr.index()]),
+            )
+    }
+
+    pub(super) fn ideal_arrival(
+        &self,
+        clock: ClockId,
+        edge: Tr,
+        pin: NodeId,
+        tr: Tr,
+        an: An,
+    ) -> ClockArrival {
+        let ai = an.index();
+        let ei = edge.index();
+        let inherited = self.inherited_latency_ns[clock.index()][ai][ei];
+        let src_lat = self.pin_source_latency_ns.get(&(clock, pin)).map_or_else(
+            || self.source_latency(clock, edge, an),
+            |t| t[ai][ei] + inherited,
+        );
+        let net_lat = self
+            .pin_network_latency_ns
+            .get(&(clock, pin))
+            .map_or_else(|| self.network_latency(clock, edge, an), |t| t[ai][ei]);
+        ClockArrival {
+            latency: src_lat + net_lat,
+            slew: self.clock_transition(clock, tr, an),
+        }
     }
 
     /// Resolves the clock uncertainty (ns) for `(launch_clock, launch_edge)` captured by
@@ -422,23 +531,12 @@ impl ClockModel for IdealClockModel {
         {
             let mut arrival = p.arrival(clock, edge, pin, tr, an)?;
             if let Some(override_latency) = self.pin_source_latency_ns.get(&(clock, pin)) {
-                arrival.latency += override_latency[ai][ei] - self.source_latency(clock, edge, an);
+                arrival.latency +=
+                    override_latency[ai][ei] - self.explicit_source_latency(clock, edge, an);
             }
             return Some(arrival);
         }
-        let src_lat = self
-            .pin_source_latency_ns
-            .get(&(clock, pin))
-            .map_or_else(|| self.source_latency(clock, edge, an), |t| t[ai][ei]);
-        let net_lat = self
-            .pin_network_latency_ns
-            .get(&(clock, pin))
-            .map_or_else(|| self.network_latency(clock, edge, an), |t| t[ai][ei]);
-        let slew = self.clock_transition(clock, tr, an);
-        Some(ClockArrival {
-            latency: src_lat + net_lat,
-            slew,
-        })
+        Some(self.ideal_arrival(clock, edge, pin, tr, an))
     }
 
     fn pin_clocks(&self, pin: NodeId) -> &[(ClockId, SenseBits)] {

@@ -12,7 +12,7 @@ use crate::engine::analysis::CornerAnalysis;
 use crate::engine::input::netview::NodeKind;
 use crate::engine::limits::LimitKind;
 use crate::engine::prop::backward::{BackwardPass, ByNode};
-use crate::engine::prop::latch::lower_corner_with_derates;
+use crate::engine::prop::latch::lower_corner_with_models;
 use crate::engine::prop::lower::LoweredCorner;
 use crate::engine::prop::starts::build_start_rows;
 use crate::engine::store::{CornerLimitsReport, LimitKindReport};
@@ -82,7 +82,7 @@ pub(super) fn compute_corner_backward_pass(
     ) {
         // The same graph, starts and RC data passed analysis preflight already; the lowering is
         // the analysis's own (`lower_corner`), so the arc values equal those of a kept problem.
-        let lowered = lower_corner_with_derates(
+        let lowered = lower_corner_with_models(
             analysis.netview,
             analysis.graph,
             &ca.lib,
@@ -91,6 +91,7 @@ pub(super) fn compute_corner_backward_pass(
             start_build.rows,
             &start_build.launch_slews,
             &start_build.launch_drives,
+            &start_build.launch_ccs_drives,
             &ca.latch_maps,
             &ca.wire_model,
             u64::MAX,

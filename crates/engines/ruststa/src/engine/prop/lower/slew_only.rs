@@ -11,7 +11,7 @@ use rusteda_compute::timing::{ArcClass, CompiledLutBank, transition_bit};
 
 use crate::engine::graph::{ArcKind, ArcSense, TimingGraph};
 use crate::engine::input::NetlistView;
-use crate::engine::input::libview::{Sense, TimingLib};
+use crate::engine::input::libview::{PropArcKind, Sense, TimingLib};
 use crate::engine::types::{LibArc, NodeId, Tr};
 
 /// The class of the cell arc `(inst, local_arc)` with the sense `sense` (`None`: the library
@@ -70,6 +70,16 @@ fn library_class(
     };
     let desired_sense = lib_sense(sense);
     let lib_prop = lib.arc(global_arc);
+    if let PropArcKind::Edge(edge) = lib_prop.kind {
+        let mut class = lib.lut_bank.classes[base_class as usize];
+        class.flags = Tr::ALL
+            .into_iter()
+            .filter(|to| lib_prop.slew[to.index()] != crate::engine::delay::lut::NO_TABLE)
+            .fold(0, |flags, to| {
+                flags | transition_bit(edge.index(), to.index())
+            });
+        return (base_class, Some(class));
+    }
     if lib_prop.sense == desired_sense {
         (base_class, None)
     } else {

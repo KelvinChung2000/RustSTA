@@ -10,7 +10,7 @@
 use rustc_hash::FxHashMap;
 use rusteda_core::job::Diag;
 
-use crate::engine::types::{ClockId, ExcStateId, TagId, Tr};
+use crate::engine::types::{ClockId, ExcStateId, NodeId, TagId, Tr};
 
 /// Default upper bound on the number of propagation tags in a single analysis.
 pub const DEFAULT_TAG_BUDGET: usize = 4096;
@@ -25,6 +25,8 @@ pub struct Tag {
     pub edge: Tr,
     /// The active timing-exception state (`ExcStateId::NONE` when no path exception applies).
     pub exc_state: ExcStateId,
+    /// Physical launch pin and transition when paths require separate CPPR credit.
+    pub launch: Option<(NodeId, Tr)>,
 }
 
 impl Tag {
@@ -36,6 +38,7 @@ impl Tag {
             clock,
             edge,
             exc_state: ExcStateId::NONE,
+            launch: None,
         }
     }
 
@@ -47,6 +50,7 @@ impl Tag {
             clock,
             edge,
             exc_state,
+            launch: None,
         }
     }
 }

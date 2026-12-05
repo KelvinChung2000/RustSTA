@@ -492,8 +492,14 @@ impl TimingSession {
             .collect();
         let compiled = CompiledConstraints::compile(&self.sdc, &frozen, &corner_refs)
             .map_err(|e| SessionError::Diag(e.diags))?;
-        let timing_libs: Vec<TimingLib> =
-            self.state.corners.iter().map(|c| c.lib.clone()).collect();
+        let timing_libs: Option<Vec<TimingLib>> =
+            self.options.analysis.scenarios.is_empty().then(|| {
+                self.state
+                    .corners
+                    .iter()
+                    .map(|c| c.lib.as_ref().clone())
+                    .collect()
+            });
         let prior = PriorAnalysis {
             graph: &self.state.graph,
             corners: self
@@ -510,7 +516,7 @@ impl TimingSession {
         let (analysis, record) = EngineAnalysis::analyze_with(
             &frozen,
             &corner_refs,
-            Some(timing_libs),
+            timing_libs,
             compiled,
             &self.options.analysis,
             Ctx::NONE,

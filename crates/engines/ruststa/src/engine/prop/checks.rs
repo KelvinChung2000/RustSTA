@@ -11,6 +11,7 @@ use rustc_hash::FxHashMap;
 use rusteda_core::job::Diag;
 
 use super::clocks::ideal::IdealClockModel;
+use super::clocks::propagated::ClockPoint;
 use super::clocks::{ClockModel, SENSE_NEG, SENSE_POS, source_edges_for_pin_tr};
 use super::cppr::Cppr;
 use super::exceptions::{AnalysisKind, ExceptionContext, PathAnalysisResolution};
@@ -379,11 +380,6 @@ pub fn evaluate_all_checks<C: Cppr>(
                             Some(ch.data_pin),
                             true,
                         );
-                        let cppr = if tag.clock == capture_clock {
-                            cppr_model.credit(capture_clock, ch.clock_pin, ch.clock_pin)
-                        } else {
-                            0.0
-                        };
                         // The path group of a record, resolved once and only for a tag that has records:
                         // most tags have no arrival at a given pin.
                         let mut group: Option<String> = None;
@@ -401,6 +397,16 @@ pub fn evaluate_all_checks<C: Cppr>(
                             if !An::Late.is_present(arr_l) {
                                 continue;
                             }
+                            let cppr = cppr_model.credit_tag(
+                                tag,
+                                ClockPoint {
+                                    clock: capture_clock,
+                                    pin: ch.clock_pin,
+                                    edge: e_c,
+                                    tr: ch.edge,
+                                },
+                                true,
+                            );
                             let slew_l = prop_res.slew(graph, ch.data_pin, data_tr, An::Late);
                             let s_setup = lib.eval_check_tracked(
                                 cell_check,
@@ -467,11 +473,6 @@ pub fn evaluate_all_checks<C: Cppr>(
                             Some(ch.data_pin),
                             false,
                         );
-                        let cppr = if tag.clock == capture_clock {
-                            cppr_model.credit(capture_clock, ch.clock_pin, ch.clock_pin)
-                        } else {
-                            0.0
-                        };
                         // The path group of a record, resolved once and only for a tag that has records:
                         // most tags have no arrival at a given pin.
                         let mut group: Option<String> = None;
@@ -489,6 +490,16 @@ pub fn evaluate_all_checks<C: Cppr>(
                             if !An::Early.is_present(arr_e) {
                                 continue;
                             }
+                            let cppr = cppr_model.credit_tag(
+                                tag,
+                                ClockPoint {
+                                    clock: capture_clock,
+                                    pin: ch.clock_pin,
+                                    edge: e_c,
+                                    tr: ch.edge,
+                                },
+                                false,
+                            );
                             let slew_e = prop_res.slew(graph, ch.data_pin, data_tr, An::Early);
                             let s_hold = lib.eval_check_tracked(
                                 cell_check,

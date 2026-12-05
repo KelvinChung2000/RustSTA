@@ -298,7 +298,8 @@ impl BackwardPass {
 
     /// The pass of a timing table over `n_nodes` nodes and `ntags` tags
     /// ([`Self::required_and_slack_only`]), seeded with the required time of every check record
-    /// of a corner, in record order (`STA-REQ-0227`).
+    /// of a corner, in record order (`STA-REQ-0227`). The records already include
+    /// common path credit and their tags retain any distinct launch clock pins.
     #[must_use]
     pub fn seeded_for_table(n_nodes: usize, ntags: usize, records: &[SlackRecord]) -> Self {
         let mut bp = Self::required_and_slack_only(n_nodes, ntags);

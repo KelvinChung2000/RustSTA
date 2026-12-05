@@ -49,7 +49,16 @@ pub(super) fn compute_check_intrinsic(
                     An::Late => An::Early,
                     An::Early => An::Late,
                 };
-                let clk_slew = ca.slew(clk_pin, ch.edge, clk_an);
+                let clk_slew = ca
+                    .clock_model
+                    .arrival(
+                        rec.capture_clock,
+                        rec.capture_edge,
+                        clk_pin,
+                        ch.edge,
+                        clk_an,
+                    )
+                    .map_or_else(|| ca.slew(clk_pin, ch.edge, clk_an), |a| a.slew);
                 let data_slew = ca.slew(rec.endpoint, rec.data_tr, an);
                 return ca.lib.eval_check(
                     cc,
@@ -115,13 +124,26 @@ pub(super) fn for_each_path_step(
 
     // Prepend sequential launch clock pin (`r/CK` or `l/G`) if the first data node is a sequential
     // output launched by a clock arc (`STA-REQ-0228`).
+    let launch_pin = |first_node| {
+        if analysis
+            .constraints
+            .clocks
+            .get(rec.launch_clock.index())
+            .is_some_and(|clock| clock.sources.contains(&first_node))
+        {
+            return None;
+        }
+        if let Some((pin, tr)) = ca.tags.get(rec.tag).and_then(|tag| tag.launch) {
+            return (pin != first_node).then_some((pin, tr));
+        }
+        let &li = pin_index.first_launch.get(&first_node)?;
+        let launch = &analysis.graph.launches()[li as usize];
+        Some((launch.clock_pin, launch.edge))
+    };
     if let Some(&(first_node, _)) = rev_nodes.first()
         && first_node.index() >= nv.num_port_bits()
-        && let Some(&li) = pin_index.first_launch.get(&first_node)
+        && let Some((ck_pin, ck_tr)) = launch_pin(first_node)
     {
-        let launch = &analysis.graph.launches()[li as usize];
-        let ck_pin = launch.clock_pin;
-        let ck_tr = launch.edge;
         let ck_v = ck_pin.index();
         let ck_slew = canon_f64(tv.transition(ck_v, ck_tr.index(), an_i));
         let ck_arrival = ca

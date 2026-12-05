@@ -58,14 +58,20 @@ pub fn envelope_headers_from_store(
     scope.insert("wire_load", &wire_load_opt)?;
     scope.insert(
         "delay_calculator",
-        &if extracted {
-            "nldm_ceff_ramp"
-        } else {
-            "nldm_lumped"
-        },
+        &scope_rep
+            .delay_calculator
+            .as_deref()
+            .unwrap_or(if extracted {
+                "nldm_ceff_ramp"
+            } else {
+                "nldm_lumped"
+            }),
     )?;
     if extracted {
-        scope.insert("coupling", &"grounded_factor_1")?;
+        scope.insert(
+            "coupling",
+            &scope_rep.coupling.as_deref().unwrap_or("grounded_factor_1"),
+        )?;
         scope.insert(
             "physical_clock_domains",
             &v.clocks
@@ -76,6 +82,9 @@ pub fn envelope_headers_from_store(
     }
     scope.insert("clock_model", &scope_rep.clock_model)?;
     scope.insert("cppr", &scope_rep.cppr)?;
+    if !scope_rep.scenarios.is_empty() {
+        scope.insert("scenarios", &scope_rep.scenarios)?;
+    }
     if let Some(factors) = scope_rep.global_timing_derate {
         scope.insert("global_timing_derate", &factors)?;
     }

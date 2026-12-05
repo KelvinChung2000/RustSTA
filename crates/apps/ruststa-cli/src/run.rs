@@ -12,6 +12,7 @@ use ruststa::engine::store::StaStore;
 use crate::args::{CheckMethod, RunArgs};
 use crate::check::{validate_tolerance, verify_sta_store};
 use crate::phases::PhaseLog;
+use crate::run_inputs::{RunInputs, stage_sdc};
 use crate::ws_io::{
     StaRunOptions, TimingTables, json_object_to_map, map_store_error, parse_backend,
     run_sta_on_revision_with, top_paths_from_store, validate_limit_rows,
@@ -83,6 +84,13 @@ pub fn exec_run(
     };
 
     let mut txn = ws.begin(base, inv)?;
+    let inputs = match RunInputs::from_args(args) {
+        Ok(inputs) => inputs,
+        Err(err) => {
+            let _ = txn.reject(&err);
+            return Err(err);
+        }
+    };
     let opts = StaRunOptions {
         corners: args.corners.clone(),
         backend_arg: args.backend.clone(),
@@ -95,23 +103,24 @@ pub fn exec_run(
         pulse_rules: crate::args::pulse_rules(args.pulse_groups, args.pulse_pins),
         clock_limits: crate::args::clock_limits(args.clock_limits),
         concurrent_corners: args.concurrent_corners,
+        inputs,
     };
 
     let step_res = (|| {
         let base_rev = txn.base().clone();
+        if let Some(sdc) = &opts.inputs.sdc {
+            stage_sdc(&mut txn, sdc)?;
+        }
         let mut upstream_names = vec!["netlist", "constraints"];
         if base_rev.has_table("parasitics") {
             upstream_names.push("parasitics");
         }
         let corner_lib_tables: Vec<String>;
-        if args.corners.is_empty() {
+        let pvt = opts.inputs.pvt_names(&args.corners);
+        if pvt.is_empty() {
             upstream_names.push("libraries");
         } else {
-            corner_lib_tables = args
-                .corners
-                .iter()
-                .map(|c| format!("libraries.{c}"))
-                .collect();
+            corner_lib_tables = pvt.iter().map(|c| format!("libraries.{c}")).collect();
             for s in &corner_lib_tables {
                 upstream_names.push(s.as_str());
             }
@@ -122,6 +131,7 @@ pub fn exec_run(
         // as soon as it is built, so that it is not held while the timing table is built.
         let TimingTables {
             store: store_data,
+            crosstalk,
             scope,
             completeness: comp,
             metrics,
@@ -134,6 +144,12 @@ pub fn exec_run(
         PhaseLog::time(log, "stage_store", || {
             store_data.stage_to_txn(&mut txn, upstream)
         })?;
+        if opts.inputs.crosstalk {
+            let bytes = serde_json::to_vec(&crosstalk)
+                .map_err(|e| Error::internal(format!("serialize crosstalk report: {e}")))?;
+            let upstream = txn.upstream(&["sta"])?;
+            txn.add_bytes("crosstalk", "crosstalk.json", &bytes, upstream)?;
+        }
 
         // The staged table is the in-memory one: queried in place, never encoded twice.
         let opened_store = PhaseLog::time(log, "reopen_store", || {
@@ -172,10 +188,18 @@ pub fn exec_run(
             txn.set_message(msg.clone());
         }
 
-        Ok((scope, comp, metrics, top_paths, truncated_paths, check_res))
+        Ok((
+            scope,
+            comp,
+            metrics,
+            top_paths,
+            truncated_paths,
+            check_res,
+            crosstalk,
+        ))
     })();
 
-    let (scope, comp, metrics, top_paths, truncated_paths, check_res) = match step_res {
+    let (scope, comp, metrics, top_paths, truncated_paths, check_res, crosstalk) = match step_res {
         Ok(v) => v,
         Err(err) => {
             let _ = txn.reject(&err);
@@ -197,6 +221,9 @@ pub fn exec_run(
     env.set_metrics(metrics.clone())?;
     env.set("top_paths", &top_paths)?;
     env.set("truncated_paths", &truncated_paths)?;
+    if opts.inputs.crosstalk {
+        env.set("crosstalk", &crosstalk)?;
+    }
     if let Some(cr) = &check_res {
         env.set("check", &cr.to_summary_json()?)?;
     }
@@ -224,7 +251,7 @@ pub fn exec_run(
     ]);
 
     let exit_code = check_res.map_or(exit::OK, |c| c.exit_code);
-    let lines = build_run_text_lines(
+    let mut lines = build_run_text_lines(
         "ruststa run",
         committed.rev,
         base.rev(),
@@ -235,5 +262,11 @@ pub fn exec_run(
         &env.next_actions,
     );
 
+    if opts.inputs.crosstalk {
+        let victims = crosstalk.iter().map(|c| c.victims.len()).sum::<usize>();
+        lines.push(format!(
+            "  crosstalk: {victims} victim nets across analyzed corners (crosstalk.json)"
+        ));
+    }
     Ok((env, lines, exit_code))
 }
