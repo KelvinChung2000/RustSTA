@@ -289,14 +289,25 @@ fn missing_runtime_and_legacy_gpu_stub_are_errors() {
     assert_eq!(v, 7);
     assert!(prep.is_ok());
 
-    if !cfg!(feature = "cuda") {
+    let has_metal = cfg!(all(feature = "metal", target_os = "macos"));
+    if !cfg!(feature = "cuda") || !has_metal {
         let wt15_lib = wt_15();
         let wt15_libs = std::slice::from_ref(&wt15_lib);
         let wt15_tlib = TimingLib::from_corner("default", wt15_libs).expect("TimingLib wt15");
         let fix = gen_tristate_bus(1, 2, 2);
         let frozen = fix.to_gate_netlist().freeze();
         let (_graph, lowered) = lower_graph_and_corner(&frozen, wt15_libs, &wt15_tlib, None);
-        for kind in [BackendKind::Cuda, BackendKind::Gpu] {
+        let mut missing = Vec::new();
+        if !cfg!(feature = "cuda") {
+            missing.push(BackendKind::Cuda);
+        }
+        if !has_metal {
+            missing.push(BackendKind::Metal);
+        }
+        if !cfg!(feature = "cuda") && !has_metal {
+            missing.push(BackendKind::Gpu);
+        }
+        for kind in missing {
             let err = lowered
                 .propagate(kind, Precision::F64, ctx())
                 .expect_err("uncompiled GPU backend must fail");

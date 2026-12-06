@@ -48,11 +48,22 @@ pub const CODE_BACKEND: DiagCode = DiagCode::of("A0501");
 
 /// Compiled propagation backends of this build (`CLI-REQ-0001`).
 pub const fn backends() -> &'static [&'static str] {
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "metal", target_os = "macos"))]
+    {
+        &["cpu", "cuda", "metal"]
+    }
+    #[cfg(all(feature = "cuda", not(all(feature = "metal", target_os = "macos"))))]
     {
         &["cpu", "cuda"]
     }
-    #[cfg(not(feature = "cuda"))]
+    #[cfg(all(not(feature = "cuda"), feature = "metal", target_os = "macos"))]
+    {
+        &["cpu", "metal"]
+    }
+    #[cfg(all(
+        not(feature = "cuda"),
+        not(all(feature = "metal", target_os = "macos"))
+    ))]
     {
         &["cpu"]
     }
@@ -637,8 +648,8 @@ fn run_inner(
     let mut diags = Vec::new();
 
     let mut exec_fn = || match subcmd {
-        Command::Run(r) => run::exec_run(&ws, &ws_arg, r, &inv, &mut diags),
-        Command::Update(u) => update::exec_update(&ws, &ws_arg, u, &inv, &mut diags),
+        Command::Run(r) => run::exec_run(&ws, &ws_arg, r, cli.device, &inv, &mut diags),
+        Command::Update(u) => update::exec_update(&ws, &ws_arg, u, cli.device, &inv, &mut diags),
         Command::Check(c) => check::exec_check(&ws, &ws_arg, c, &inv, &mut diags),
         Command::Path(p) => path::exec_path(&ws, &ws_arg, p, &mut diags),
         Command::Inspect(ins) => inspect::exec_inspect(&ws, &ws_arg, ins, &mut diags),

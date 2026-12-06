@@ -28,10 +28,12 @@ name = "run_e2e"
 harness = false
 
 [features]
-default = []
+default = ["metal"]
 # GPU propagation backend on the CUDA runtime (STA-REQ-0400, STA-REQ-0407); a build with
 # `--features cuda` includes the GPU backend alongside the CPU backend.
 cuda = ["ruststa/cuda"]
+# Apple Silicon Metal GPU propagation backend (compiles with zero external deps on all OSes).
+metal = ["ruststa/metal"]
 
 [dependencies]
 rusteda-core.workspace = true

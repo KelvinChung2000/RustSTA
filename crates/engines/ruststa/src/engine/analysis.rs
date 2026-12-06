@@ -133,8 +133,11 @@ impl Default for ResourceLimits {
 /// `STA-REQ-0400`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysisOptions {
-    /// Compute propagation backend (`Cpu`, `Gpu`, `Cuda`).
+    /// Compute propagation backend (`Cpu`, `Gpu`, `Metal`, `Cuda`).
     pub backend: BackendKind,
+    /// Optional `--device` policy (`Auto` selects CPU or GPU from the lowered timing workload
+    /// profile and host hardware; `None` honors [`Self::backend`] directly).
+    pub device: Option<rusteda_compute::device::DeviceChoice>,
     /// Floating-point precision of the propagation kernel (`F64` or `F32`).
     pub precision: Precision,
     /// Wire-model selection policy.
@@ -185,6 +188,7 @@ impl Default for AnalysisOptions {
     fn default() -> Self {
         Self {
             backend: BackendKind::Cpu,
+            device: None,
             precision: Precision::F64,
             wire_model: WireModelOption::Auto,
             parasitics: Vec::new(),
@@ -610,8 +614,19 @@ impl<'a> EngineAnalysis<'a> {
         let pvt_corners = corners;
         let corners = &scenario_corners;
         // Overlap GPU kernel pre-warming with shared netlist/graph/library setup (`STA-REQ-0408`).
+        let prewarm_backend = if options.device == Some(rusteda_compute::device::DeviceChoice::Auto)
+        {
+            BackendKind::Cpu
+        } else {
+            options.backend
+        };
+        let prewarm_precision = if prewarm_backend == BackendKind::Cpu {
+            Precision::F64
+        } else {
+            options.precision
+        };
         let (setup_res, prewarm_res) =
-            lower::with_prewarm(options.backend, options.precision, || {
+            lower::with_prewarm(prewarm_backend, prewarm_precision, || {
                 build_shared_and_libs(
                     netlist,
                     corners,

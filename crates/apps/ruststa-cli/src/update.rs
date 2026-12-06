@@ -28,7 +28,9 @@ use ruststa::engine::incr::{
 use ruststa::engine::input::constr::CornerLibs;
 use ruststa::engine::store::{StaStore, StaStoreData, StoreMode, StorePrecision, TABLE_NAME};
 
-use crate::args::{CheckMethod, PrecisionArg, StoreArg, UpdateArgs};
+use crate::args::{
+    CheckMethod, DeviceArg, PrecisionArg, StoreArg, UpdateArgs, resolve_backend_arg,
+};
 use crate::check::{validate_tolerance, verify_sta_store};
 use crate::run::{build_run_text_lines, validate_state_gib};
 use crate::ws_io::{
@@ -164,6 +166,11 @@ pub fn update_sta_on_revision(
         }
     };
     check_wire_model(&analysis, opts.require_wire_model, diags)?;
+    let actual_backend = analysis
+        .corners
+        .first()
+        .map(|c| c.propagated.stats.backend.name())
+        .unwrap_or(backend);
     let AnalysisTables {
         store,
         limits,
@@ -174,7 +181,7 @@ pub fn update_sta_on_revision(
         &mut analysis,
         None,
         &corner_libs,
-        backend,
+        actual_backend,
         store_precision,
         store_mode,
         opts.max_paths,
@@ -187,12 +194,17 @@ pub fn update_sta_on_revision(
         let mut full =
             EngineAnalysis::analyze(&frozen, &corner_refs, compiled, &analysis_opts, Ctx::NONE)
                 .map_err(|d| analysis_error(&d, diags))?;
+        let full_backend = full
+            .corners
+            .first()
+            .map(|c| c.propagated.stats.backend.name())
+            .unwrap_or(backend);
         let mut scratch = Vec::new();
         let full_tables = table_of_analysis(
             &mut full,
             None,
             &corner_libs,
-            backend,
+            full_backend,
             store_precision,
             store_mode,
             opts.max_paths,
@@ -281,6 +293,7 @@ pub fn exec_update(
     ws: &Workspace,
     ws_arg: &str,
     args: &UpdateArgs,
+    device: Option<DeviceArg>,
     inv: &Invocation,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<(Envelope, Vec<String>, i32), Error> {
@@ -292,7 +305,15 @@ pub fn exec_update(
         let _ = ws.log_rejected(inv, parsed, &err);
         return Err(err);
     }
-    if let Err(err) = parse_backend(&args.backend) {
+    let backend_arg = match resolve_backend_arg(args.backend.as_deref(), device) {
+        Ok(b) => b,
+        Err(err) => {
+            let parsed = BaseRev::parse(&args.base_rev).ok().map(|b| b.rev());
+            let _ = ws.log_rejected(inv, parsed, &err);
+            return Err(err);
+        }
+    };
+    if let Err(err) = parse_backend(&backend_arg) {
         let parsed = BaseRev::parse(&args.base_rev).ok().map(|b| b.rev());
         let _ = ws.log_rejected(inv, parsed, &err);
         return Err(err);
@@ -457,7 +478,7 @@ pub fn exec_update(
 
     let opts = StaRunOptions {
         corners: args.corners.clone(),
-        backend_arg: args.backend.clone(),
+        backend_arg,
         precision: args.precision,
         max_paths: args.max_paths,
         store_mode: args.sta_store,

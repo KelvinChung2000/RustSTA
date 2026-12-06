@@ -9,7 +9,7 @@ use rusteda_workspace::{
 };
 use ruststa::engine::store::StaStore;
 
-use crate::args::{CheckMethod, RunArgs};
+use crate::args::{CheckMethod, DeviceArg, RunArgs, resolve_backend_arg};
 use crate::check::{validate_tolerance, verify_sta_store};
 use crate::phases::PhaseLog;
 use crate::run_inputs::{RunInputs, stage_sdc};
@@ -17,6 +17,20 @@ use crate::ws_io::{
     StaRunOptions, TimingTables, json_object_to_map, map_store_error, parse_backend,
     run_sta_on_revision_with, top_paths_from_store, validate_limit_rows,
 };
+
+fn fmt_opt_ns(v: Option<f64>) -> String {
+    match v {
+        Some(x) => format!("{x:.3} ns"),
+        None => "n/a".to_string(),
+    }
+}
+
+fn fmt_opt_count(v: Option<u64>) -> String {
+    match v {
+        Some(n) => n.to_string(),
+        None => "unchecked".to_string(),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_run_text_lines(
@@ -29,14 +43,98 @@ pub(crate) fn build_run_text_lines(
     top_paths: &[JsonObject],
     next_actions: &[String],
 ) -> Vec<String> {
+    let scope_v: serde_json::Value =
+        serde_json::from_str(scope.to_raw().as_str()).unwrap_or_default();
+    let comp_v: serde_json::Value =
+        serde_json::from_str(completeness.to_raw().as_str()).unwrap_or_default();
+    let met_v: serde_json::Value =
+        serde_json::from_str(metrics.to_raw().as_str()).unwrap_or_default();
+
     let mut lines = Vec::new();
     lines.push(format!("{new_rev}  {verb}  (base {base_rev})"));
-    lines.push(format!("  scope: {}", scope.to_raw().as_str()));
-    lines.push(format!("  endpoints: {}", completeness.to_raw().as_str()));
-    lines.push(format!("  metrics: {}", metrics.to_raw().as_str()));
-    for tp in top_paths {
-        lines.push(format!("  path: {}", tp.to_raw().as_str()));
+
+    let primary_corner = scope_v["corner"].as_str().unwrap_or("default");
+    let corners_str = scope_v["corners"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| primary_corner.to_string());
+    let wire_model = scope_v["wire_model"].as_str().unwrap_or("ideal");
+    let backend = scope_v["backend"].as_str().unwrap_or("cpu");
+    let precision = scope_v["precision"].as_str().unwrap_or("f64");
+    lines.push(format!(
+        "  corners:   {corners_str}  wire={wire_model}  backend={backend} ({precision})"
+    ));
+
+    let constrained = comp_v["constrained_endpoints"].as_u64().unwrap_or(0);
+    let unconstrained = comp_v["unconstrained_endpoints"].as_u64().unwrap_or(0);
+    let clocks = comp_v["clock_domains"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    if clocks.is_empty() {
+        lines.push(format!(
+            "  endpoints: {constrained} constrained, {unconstrained} unconstrained"
+        ));
+    } else {
+        lines.push(format!(
+            "  endpoints: {constrained} constrained, {unconstrained} unconstrained  clocks=[{clocks}]"
+        ));
     }
+
+    let wns = fmt_opt_ns(met_v["wns_ns"].as_f64());
+    let tns = fmt_opt_ns(met_v["tns_ns"].as_f64());
+    let worst_setup = fmt_opt_ns(met_v["worst_setup_slack_ns"].as_f64());
+    let setup_viol = met_v["violating_endpoints"].as_u64().unwrap_or(0);
+    lines.push(format!(
+        "  setup:     WNS={wns}  TNS={tns}  violating={setup_viol}  worst={worst_setup}"
+    ));
+
+    let whs = fmt_opt_ns(met_v["whs_ns"].as_f64());
+    let ths = fmt_opt_ns(met_v["ths_ns"].as_f64());
+    let worst_hold = fmt_opt_ns(met_v["worst_hold_slack_ns"].as_f64());
+    let hold_viol = met_v["hold_violating_endpoints"].as_u64().unwrap_or(0);
+    lines.push(format!(
+        "  hold:      WHS={whs}  THS={ths}  violating={hold_viol}  worst={worst_hold}"
+    ));
+
+    let drv_status = met_v["drv_status"].as_str().unwrap_or("unchecked");
+    let max_tran = fmt_opt_count(met_v["max_transition_violating"].as_u64());
+    let max_cap = fmt_opt_count(met_v["max_capacitance_violating"].as_u64());
+    let max_fanout = fmt_opt_count(met_v["max_fanout_violating"].as_u64());
+    let mpw = fmt_opt_count(met_v["min_pulse_width_violating"].as_u64());
+    let min_per = fmt_opt_count(met_v["min_period_violating"].as_u64());
+    lines.push(format!(
+        "  drv:       status={drv_status}  max_tran={max_tran}  max_cap={max_cap}  max_fanout={max_fanout}  mpw={mpw}  min_period={min_per}"
+    ));
+
+    if !top_paths.is_empty() {
+        lines.push("  top paths:".to_string());
+        for tp in top_paths {
+            let v: serde_json::Value =
+                serde_json::from_str(tp.to_raw().as_str()).unwrap_or_default();
+            let handle = v["handle"].as_str().unwrap_or("path");
+            let kind = v["kind"].as_str().unwrap_or("setup");
+            let slack = fmt_opt_ns(v["slack_ns"].as_f64());
+            let levels = v["logic_levels"].as_u64().unwrap_or(0);
+            let start = v["startpoint"].as_str().unwrap_or("?");
+            let end = v["endpoint"].as_str().unwrap_or("?");
+            lines.push(format!(
+                "    {handle:<7} {kind:<5} slack={slack:<11} levels={levels:<3} {start} -> {end}"
+            ));
+        }
+    }
+
     for next in next_actions {
         lines.push(next_line(next));
     }
@@ -57,6 +155,7 @@ pub fn exec_run(
     ws: &Workspace,
     ws_arg: &str,
     args: &RunArgs,
+    device: Option<DeviceArg>,
     inv: &Invocation,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<(Envelope, Vec<String>, i32), Error> {
@@ -68,7 +167,15 @@ pub fn exec_run(
         let _ = ws.log_rejected(inv, parsed, &err);
         return Err(err);
     }
-    if let Err(err) = parse_backend(&args.backend) {
+    let backend_arg = match resolve_backend_arg(args.backend.as_deref(), device) {
+        Ok(b) => b,
+        Err(err) => {
+            let parsed = BaseRev::parse(&args.base_rev).ok().map(|b| b.rev());
+            let _ = ws.log_rejected(inv, parsed, &err);
+            return Err(err);
+        }
+    };
+    if let Err(err) = parse_backend(&backend_arg) {
         let parsed = BaseRev::parse(&args.base_rev).ok().map(|b| b.rev());
         let _ = ws.log_rejected(inv, parsed, &err);
         return Err(err);
@@ -93,7 +200,7 @@ pub fn exec_run(
     };
     let opts = StaRunOptions {
         corners: args.corners.clone(),
-        backend_arg: args.backend.clone(),
+        backend_arg,
         precision: args.precision,
         max_paths: args.max_paths,
         store_mode: args.sta_store,

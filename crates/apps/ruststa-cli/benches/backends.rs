@@ -323,6 +323,13 @@ fn main() {
         runs.push(("cuda f64", cpus, BackendKind::Cuda, Precision::F64));
         runs.push(("cuda f32", cpus, BackendKind::Cuda, Precision::F32));
     }
+    if cfg!(all(feature = "metal", target_os = "macos"))
+        && prewarm_backend(BackendKind::Metal, Precision::F64).is_ok()
+        && prewarm_backend(BackendKind::Metal, Precision::F32).is_ok()
+    {
+        runs.push(("metal df64", cpus, BackendKind::Metal, Precision::F64));
+        runs.push(("metal f32", cpus, BackendKind::Metal, Precision::F32));
+    }
 
     println!(
         "lanes {k} ({} cells, {} nodes, {} arcs), {reps} repetitions (median), {cpus} CPUs",
@@ -362,6 +369,19 @@ fn main() {
 
             match (&cpu_ref, precision) {
                 (None, Precision::F64) => cpu_ref = Some(res),
+                (Some(reference), Precision::F64) if kind == BackendKind::Metal => {
+                    // Apple Metal emulates f64 via DF64 (~48-bit mantissa).
+                    for (c, g) in reference.values.arr.iter().zip(&res.values.arr) {
+                        if c.is_infinite() || g.is_infinite() {
+                            assert_eq!(c, g, "{name}: absent arrival mismatch");
+                        } else {
+                            assert!(
+                                (c - g).abs() <= 1e-11 + 1e-11 * c.abs(),
+                                "{name}: arrival cpu {c} vs df64 {g}"
+                            );
+                        }
+                    }
+                }
                 (Some(reference), Precision::F64) => {
                     // STA-REQ-0403, STA-REQ-0405: f64 backends (parallel CPU and CUDA f64) are
                     // bitwise identical to the 1-thread CPU reference.

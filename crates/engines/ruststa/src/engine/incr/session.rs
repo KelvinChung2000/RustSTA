@@ -584,7 +584,15 @@ impl TimingSession {
 pub(crate) fn backend_name(options: &AnalysisOptions) -> &'static str {
     match options.backend {
         crate::engine::prop::lower::BackendKind::Cpu => "cpu",
-        _ => "cuda",
+        crate::engine::prop::lower::BackendKind::Metal => "metal",
+        crate::engine::prop::lower::BackendKind::Cuda => "cuda",
+        crate::engine::prop::lower::BackendKind::Gpu => {
+            if cfg!(all(feature = "metal", target_os = "macos")) && !cfg!(feature = "cuda") {
+                "metal"
+            } else {
+                "cuda"
+            }
+        }
     }
 }
 

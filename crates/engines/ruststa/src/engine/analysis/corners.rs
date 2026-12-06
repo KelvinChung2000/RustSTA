@@ -605,6 +605,57 @@ pub(super) fn analyze_one_corner(
     )
 }
 
+fn resolve_propagation_backend(
+    lowered: &LoweredCorner<'_>,
+    corner_count: usize,
+    options: &AnalysisOptions,
+    diags: Option<&mut Vec<Diag>>,
+) -> Result<(lower::BackendKind, lower::Precision), Diag> {
+    use rusteda_compute::device::{DeviceChoice, PrecisionClass, WorkloadProfile, select_device};
+    if options.device != Some(DeviceChoice::Auto) {
+        return Ok((options.backend, options.precision));
+    }
+    let nodes = lowered.csr.nodes();
+    let levels = lowered.csr.levels();
+    let ntags = lowered.ntags as usize;
+    let precision_class = match options.precision {
+        lower::Precision::F32 => PrecisionClass::F32,
+        lower::Precision::F64 => PrecisionClass::F64DoubleFloat,
+    };
+    let working_set = (nodes as u64)
+        .saturating_mul(ntags.max(1) as u64)
+        .saturating_mul(STATE_BYTES_PER_NODE_TAG)
+        .saturating_add((lowered.csr.arcs() as u64).saturating_mul(64));
+    let cpu_threads = rayon::current_num_threads();
+    let gpu_kernel_available = cfg!(any(
+        feature = "cuda",
+        all(feature = "metal", target_os = "macos")
+    ));
+    let profile = WorkloadProfile::timing_propagation(
+        nodes,
+        levels,
+        ntags,
+        corner_count.max(1),
+        precision_class,
+        working_set,
+        cpu_threads,
+        gpu_kernel_available,
+    );
+    let decision =
+        select_device(DeviceChoice::Auto, &profile).map_err(|e| lower::compute_error_diag(&e))?;
+    if let Some(out) = diags {
+        out.push(Diag::note("T0154", decision.summary_line()));
+    }
+    // CPU timing propagation computes strictly in f64; when Auto selects CPU for an f32 request,
+    // use f64 so CPU succeeds with strictly higher accuracy.
+    let eff_prec = if decision.selected == lower::BackendKind::Cpu {
+        lower::Precision::F64
+    } else {
+        options.precision
+    };
+    Ok((decision.selected, eff_prec))
+}
+
 fn si_forward(
     prep: &CornerPrep,
     lib: &TimingLib,
@@ -650,8 +701,9 @@ fn si_forward(
         None,
         false,
     )?;
+    let (backend, precision) = resolve_propagation_backend(&lowered, 1, options, None)?;
     lowered
-        .propagate(options.backend, options.precision, ctx)
+        .propagate(backend, precision, ctx)
         .map_err(|e| lower::compute_error_diag(&e))
 }
 
@@ -843,10 +895,20 @@ pub(super) fn analyze_prepared_corner(
     // 8. Propagate arrivals and slews (`STA-REQ-0400`..`0407`): every node, or the cone of the
     // nodes whose inputs differ from an earlier analysis (`STA-REQ-0453`, `STA-REQ-0601`).
     let clock = PhaseClock::start(ctx, "propagation");
+    let (prop_backend, prop_precision) = resolve_propagation_backend(
+        &lowered,
+        options.scenarios.len().max(1),
+        options,
+        if corner_id.index() == 0 {
+            Some(&mut diags)
+        } else {
+            None
+        },
+    )?;
     let propagated = match propagation {
         Propagation::Full => {
             let res = lowered
-                .propagate(options.backend, options.precision, ctx)
+                .propagate(prop_backend, prop_precision, ctx)
                 .map_err(|e| lower::compute_error_diag(&e))?;
             record.changed.push(None);
             record.seeds.push(graph.num_nodes());
@@ -866,8 +928,8 @@ pub(super) fn analyze_prepared_corner(
                 graph,
                 &lowered,
                 mapping,
-                options.backend,
-                options.precision,
+                prop_backend,
+                prop_precision,
                 ctx,
             )
             .map_err(|e| lower::compute_error_diag(&e))?;

@@ -25,6 +25,19 @@ use crate::ws_io::{
     load_sdc_from_revision,
 };
 
+/// Diagnostic code emitted when corner power feedback propagation reaches its pass limit.
+const CODE_POWER_FEEDBACK: DiagCode = DiagCode::of("T0153");
+
+fn unsettled_feedback_diag(corner: &str, unsettled_feedback: usize) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        CODE_POWER_FEEDBACK,
+        format!(
+            "corner {corner} reached the feedback pass limit with {unsettled_feedback} activity rules still queued"
+        ),
+    )
+}
+
 pub(super) fn exec_power(
     ws: &Workspace,
     workspace: &str,
@@ -123,13 +136,9 @@ pub(super) fn exec_power(
     }
     for corner in &report.corners {
         if corner.unsettled_feedback > 0 {
-            diags.push(Diagnostic::new(
-                Severity::Warning,
-                DiagCode::of("P0001"),
-                format!(
-                    "corner {} reached the feedback pass limit with {} activity rules still queued",
-                    corner.corner, corner.unsettled_feedback
-                ),
+            diags.push(unsettled_feedback_diag(
+                &corner.corner,
+                corner.unsettled_feedback,
             ));
         }
     }
@@ -269,4 +278,18 @@ fn row(out: &mut String, label: &str, power: Power) {
         power.internal_w, power.switching_w, power.leakage_w, power.total_w
     )
     .expect("write to string");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsettled_feedback_warning_uses_valid_diag_code_without_panicking() {
+        let diag = unsettled_feedback_diag("tt", 7);
+        assert_eq!(diag.severity, Severity::Warning);
+        assert_eq!(diag.code.as_str(), "T0153");
+        assert!(diag.message.contains("tt"));
+        assert!(diag.message.contains("7"));
+    }
 }

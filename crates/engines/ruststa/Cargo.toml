@@ -28,6 +28,8 @@ xxhash-rust.workspace = true
 # GPU propagation backend (STA-REQ-0400) on the CUDA runtime: CUDA C kernels compiled by NVRTC
 # (STA-REQ-0407).
 cuda = ["rusteda-compute/cuda"]
+# Apple Silicon Metal GPU propagation backend.
+metal = ["rusteda-compute/metal"]
 
 [dev-dependencies]
 ruststa-fixtures.workspace = true

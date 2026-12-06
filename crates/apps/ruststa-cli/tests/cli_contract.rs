@@ -972,10 +972,16 @@ fn error_classes_and_exit_codes() {
     assert_next_actions_run_and_exit_0(&env_mt1, None); // runs `ruststa run -w ws --base-rev rev1` -> commits rev2!
 
     // 6. `BACKEND_UNAVAILABLE` (exit 1) with diagnostic `A0501`.
-    #[cfg(not(feature = "cuda"))]
-    let unavailable_backends: &[&str] = &["cuda", "gpu", "wgpu"];
-    #[cfg(feature = "cuda")]
-    let unavailable_backends: &[&str] = &["wgpu"];
+    let unavailable_backends: &[&str] = match (
+        cfg!(feature = "cuda"),
+        cfg!(all(feature = "metal", target_os = "macos")),
+    ) {
+        (true, true) => &["wgpu"],
+        (true, false) => &["metal", "wgpu"],
+        (false, true) => &["cuda", "wgpu"],
+        (false, false) => &["cuda", "metal", "gpu", "wgpu"],
+    };
+    let bu_code = ErrorCode::BackendUnavailable.as_str();
     for &backend in unavailable_backends {
         let (c_bu, env_bu, _, _) = run_json(&[
             "run",
@@ -987,17 +993,11 @@ fn error_classes_and_exit_codes() {
             backend,
         ]);
         assert_eq!(c_bu, exit::REJECTED);
-        assert_eq!(
-            env_bu["error"]["code"],
-            ErrorCode::BackendUnavailable.as_str()
-        );
+        assert_eq!(env_bu["error"]["code"], bu_code);
+        let diags = env_bu["diagnostics"].as_array().unwrap();
         assert!(
-            env_bu["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["code"] == "A0501"),
-            "expected A0501 diagnostic for --backend {backend}"
+            diags.iter().any(|d| d["code"] == "A0501"),
+            "A0501 for {backend}"
         );
     }
 

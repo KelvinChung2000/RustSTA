@@ -47,6 +47,79 @@ pub enum Progress {
     Off,
 }
 
+/// Compute accelerator selection (`--device cpu|gpu|auto|metal|cuda`, default `cpu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum DeviceArg {
+    #[default]
+    Cpu,
+    Gpu,
+    Auto,
+    Metal,
+    Cuda,
+}
+
+impl DeviceArg {
+    /// Resolves an optional CLI `--device` flag against `RUSTEDA_DEVICE` (default: `cpu`).
+    #[must_use]
+    pub fn resolve(cli: Option<Self>) -> Self {
+        if let Some(d) = cli {
+            return d;
+        }
+        match std::env::var("RUSTEDA_DEVICE")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("gpu") => Self::Gpu,
+            Some("auto") => Self::Auto,
+            Some("metal" | "mps") => Self::Metal,
+            Some("cuda" | "cuda-native") => Self::Cuda,
+            _ => Self::Cpu,
+        }
+    }
+
+    /// Canonical lowercase name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Auto => "auto",
+            Self::Metal => "metal",
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
+/// Resolves an explicit subcommand `--backend` flag against global `--device` (and
+/// `$RUSTEDA_DEVICE`, default `"cpu"`), rejecting conflicting explicit flags.
+pub fn resolve_backend_arg(
+    backend: Option<&str>,
+    device: Option<DeviceArg>,
+) -> Result<String, rusteda_workspace::Error> {
+    match (backend, device) {
+        (Some(b), Some(d)) => {
+            let b_canon = match b {
+                "cuda-native" => "cuda",
+                "mps" => "metal",
+                other => other,
+            };
+            if matches!(b_canon, "cpu" | "gpu" | "auto" | "metal" | "cuda") && b_canon != d.as_str()
+            {
+                return Err(rusteda_workspace::Error::usage(format!(
+                    "conflicting backend options: --backend {b} and --device {}",
+                    d.as_str()
+                )));
+            }
+            Ok(b.to_string())
+        }
+        (Some(b), None) => Ok(b.to_string()),
+        (None, dev) => Ok(DeviceArg::resolve(dev).as_str().to_string()),
+    }
+}
+
 /// Precision choice (`--precision`, `STA-REQ-0503`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum PrecisionArg {
@@ -314,6 +387,7 @@ pub fn prescan(args: &[OsString]) -> PreScan {
         } else if matches!(
             s.as_ref(),
             "--threads"
+                | "--device"
                 | "--color"
                 | "--progress"
                 | "--rev"
@@ -392,6 +466,7 @@ pub fn command() -> clap::Command {
 #[command(
     name = "ruststa",
     about = "Static timing analysis on a RustEDA workspace",
+    after_help = "Getting started:\n  ruststa run -w ws --base-rev rev1\n  ruststa --device auto run -w ws --base-rev rev1\n  ruststa report -w ws --rev HEAD --section summary",
     disable_version_flag = true
 )]
 pub struct Cli {
@@ -410,6 +485,10 @@ pub struct Cli {
     /// Worker thread count (`0` = all available CPUs).
     #[arg(long = "threads", global = true, default_value_t = 0, value_name = "N")]
     pub threads: usize,
+
+    /// Compute accelerator policy (`cpu`, `gpu`, `auto`, `metal`, `cuda`; default: `cpu` or `$RUSTEDA_DEVICE`).
+    #[arg(long = "device", global = true, value_enum)]
+    pub device: Option<DeviceArg>,
 
     /// Suppress note diagnostics on stderr.
     #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
@@ -435,8 +514,14 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run static timing analysis on a workspace revision and commit `sta.rbin`.
+    #[command(
+        after_help = "Examples:\n  ruststa run -w ws --base-rev rev1\n  ruststa --device auto run -w ws --base-rev rev1 --precision f64"
+    )]
     Run(RunArgs),
     /// Incrementally update timing analysis from a base revision and commit `sta.rbin`.
+    #[command(
+        after_help = "Examples:\n  ruststa update -w ws --base-rev rev2\n  ruststa --device auto update -w ws --base-rev rev2 --verify-full"
+    )]
     Update(UpdateArgs),
     /// Verify `sta.rbin` of a revision and commit `sta_check.json`.
     Check(CheckArgs),
@@ -445,8 +530,14 @@ pub enum Command {
     /// Inspect instances, nets, pins, ports, paths, or selections.
     Inspect(InspectArgs),
     /// Render timing reports from `sta.rbin`.
+    #[command(
+        after_help = "Examples:\n  ruststa report -w ws --rev HEAD --section summary\n  ruststa report -w ws --rev HEAD --section endpoints --filter setup<0"
+    )]
     Report(ReportArgs),
     /// Estimate static and dynamic power from a workspace revision.
+    #[command(
+        after_help = "Examples:\n  ruststa power -w ws --rev HEAD\n  ruststa power -w ws --rev HEAD --vcd sim.vcd --top-instances 10"
+    )]
     Power(PowerArgs),
     /// Evaluate candidate netlist edits on a revision, read-only (`rusteda.edits.v1`).
     Whatif(WhatifArgs),
@@ -536,9 +627,9 @@ pub struct RunArgs {
     #[arg(long = "ccs-lib", value_name = "FILE")]
     pub ccs_libs: Vec<PathBuf>,
 
-    /// Propagation backend (`cpu`, `cuda`, `gpu`).
-    #[arg(long = "backend", default_value = "cpu", value_name = "BACKEND")]
-    pub backend: String,
+    /// Propagation backend (`cpu`, `gpu`, `auto`, `metal`, `cuda`).
+    #[arg(long = "backend", value_name = "BACKEND")]
+    pub backend: Option<String>,
 
     /// Floating-point precision (`f64` or `f32`).
     #[arg(long = "precision", default_value_t = PrecisionArg::F64, value_enum)]
@@ -637,9 +728,9 @@ pub struct UpdateArgs {
     #[arg(long = "corner", value_delimiter = ',', value_name = "NAME")]
     pub corners: Vec<String>,
 
-    /// Propagation backend (`cpu`, `cuda`, `gpu`).
-    #[arg(long = "backend", default_value = "cpu", value_name = "BACKEND")]
-    pub backend: String,
+    /// Propagation backend (`cpu`, `gpu`, `auto`, `metal`, `cuda`).
+    #[arg(long = "backend", value_name = "BACKEND")]
+    pub backend: Option<String>,
 
     /// Floating-point precision (`f64` or `f32`).
     #[arg(long = "precision", default_value_t = PrecisionArg::F64, value_enum)]

@@ -4,7 +4,9 @@
 //! Workspace revision loading, `EngineAnalysis` execution, and `rusteda.v1` envelope header
 //! (`scope`, `completeness`, `metrics`) builders.
 
+mod backend;
 mod headers;
+pub use backend::{parse_backend, parse_backend_choice};
 pub use headers::{add_limit_headers, envelope_headers_from_store};
 
 use rusteda_core::diag as core_diag;
@@ -26,7 +28,7 @@ use ruststa::engine::input::constr::{CompiledConstraints, CornerLibs};
 use ruststa::engine::limits::MAX_LIMIT_ROWS_CEILING;
 use ruststa::engine::limits::table::LimitsData;
 use ruststa::engine::prop::backward::BackwardPass;
-use ruststa::engine::prop::lower::{BackendKind, Precision};
+use ruststa::engine::prop::lower::Precision;
 use ruststa::engine::prop::tags::DEFAULT_TAG_BUDGET;
 use ruststa::engine::store::{
     PathPointKind, QueriedPath, StaStore, StaStoreData, StaStoreError, StoreMode, StorePrecision,
@@ -180,44 +182,6 @@ fn keep_limits(slot: &mut Option<LimitsData>) -> impl FnMut(LimitsData) -> Resul
     |limits| {
         *slot = Some(limits);
         Ok(())
-    }
-}
-
-/// Resolved backend and its canonical scope string (`"cpu"` or `"cuda"`).
-pub fn parse_backend(raw: &str) -> Result<(BackendKind, &'static str), Error> {
-    match raw {
-        "cpu" => Ok((BackendKind::Cpu, "cpu")),
-        "cuda" | "cuda-native" => {
-            #[cfg(feature = "cuda")]
-            {
-                Ok((BackendKind::Cuda, "cuda"))
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                Err(Error::BackendUnavailable(
-                    "cuda: this build of ruststa was compiled without the 'cuda' feature"
-                        .to_string(),
-                ))
-            }
-        }
-        "gpu" => {
-            #[cfg(feature = "cuda")]
-            {
-                Ok((BackendKind::Gpu, "cuda"))
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                Err(Error::BackendUnavailable(
-                    "gpu: no GPU backend is compiled into this build of ruststa".to_string(),
-                ))
-            }
-        }
-        "wgpu" => Err(Error::BackendUnavailable(
-            "wgpu: backend 'wgpu' is not supported by ruststa".to_string(),
-        )),
-        other => Err(Error::usage(format!(
-            "invalid value '{other}' for '--backend <BACKEND>': expected cpu, cuda, or gpu"
-        ))),
     }
 }
 
@@ -415,7 +379,8 @@ pub fn load_corner_libraries(
 pub fn analysis_settings(
     opts: &StaRunOptions,
 ) -> Result<(AnalysisOptions, &'static str, StorePrecision, StoreMode), Error> {
-    let (backend_kind, backend_scope_name) = parse_backend(&opts.backend_arg)?;
+    let (backend_kind, device_choice, backend_scope_name) =
+        parse_backend_choice(&opts.backend_arg)?;
     let (precision, store_precision) = match opts.precision {
         PrecisionArg::F64 => (Precision::F64, StorePrecision::F64),
         PrecisionArg::F32 => (Precision::F32, StorePrecision::F32),
@@ -426,6 +391,7 @@ pub fn analysis_settings(
     };
     let analysis_opts = AnalysisOptions {
         backend: backend_kind,
+        device: device_choice,
         precision,
         wire_model: WireModelOption::Auto,
         parasitics: Vec::new(),
@@ -747,11 +713,16 @@ pub fn run_sta_on_revision_with(
     for corner in &mut analysis.corners {
         corner.propagated.values = Default::default();
     }
+    let actual_backend = analysis
+        .corners
+        .first()
+        .map(|c| c.propagated.stats.backend.name())
+        .unwrap_or(backend_scope_name);
     tables_of_analysis_with(
         &mut analysis,
         keep_lowered.then_some(record.required),
         &corner_libs_owned,
-        backend_scope_name,
+        actual_backend,
         store_precision,
         store_mode,
         opts.max_paths,
