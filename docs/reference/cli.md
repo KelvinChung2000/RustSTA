@@ -12,7 +12,9 @@ Two binaries share the disk workspace. Every workspace command takes
 | `rusteda` | `show`, `log`, `diff`, `export` | Inspect revisions and export a netlist |
 | `rusteda` | `revert` | Commit a revision restoring earlier content |
 | `ruststa` | `run`, `update` | Compute and persist timing |
-| `ruststa` | `path`, `inspect`, `report` | Query a saved timing result |
+| `ruststa` | `path`, `inspect`, `report` | Query a saved timing result (`--format text` renders human-readable tables; `--format json` emits `rusteda.v1`) |
+| `ruststa` | `power` | Estimate static and dynamic power (vectorless, VCD, SAIF) and emit `power.rbin` |
+| `ruststa` | `whatif` | Evaluate candidate netlist edits read-only (`rusteda.edits.v1`) |
 | `ruststa` | `check` | Verify saved timing and commit a check artifact |
 | Both | `completions` | Generate shell completions without a workspace |
 
@@ -31,10 +33,11 @@ ruststa check --help
 
 | Control | Use |
 |---|---|
+| `--device auto\|cpu\|gpu\|metal\|cuda` | Global compute accelerator policy (default: `auto`, honoring `$RUSTEDA_DEVICE`; safe CPU fallback under `auto`) |
 | `--corner NAME` | Select analysis/report corner; repeatable on `run` |
-| `--backend cpu\|cuda\|gpu` | Select propagation backend |
+| `--backend auto\|cpu\|gpu\|metal\|cuda` | Subcommand propagation backend override (inherits global `--device`) |
 | `--precision f64\|f32` | Select propagation precision |
-| `--threads N` | Set worker count |
+| `--threads N` | Set worker count (`0` = all logical CPUs, default `0`) |
 | `--max-paths N` | Bound ranked paths stored per corner |
 | `--max-state-gib GIB` | Bound estimated per-corner propagation state |
 | `--sta-store full\|summary` | Select timing persistence detail |

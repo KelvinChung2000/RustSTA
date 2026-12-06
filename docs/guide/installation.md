@@ -10,7 +10,7 @@ verification claim.
 Install Git and [Rust through rustup](https://rustup.rs/), then build both CLI tools:
 
 ```bash
-git clone --branch codex/unified-brand https://github.com/lab-emi/RustSTA.git
+git clone https://github.com/lab-emi/RustSTA.git
 cd RustSTA
 cargo build --locked --release -p rusteda-cli -p ruststa-cli
 export PATH="$PWD/target/release:$PATH"
@@ -21,13 +21,14 @@ ruststa --version
 when you invoke Cargo in the checkout. `rusteda` manages the disk workspace;
 `ruststa` performs timing analysis and reads timing results.
 
-The default build uses the pure Rust CPU backend. No Python, GPU driver, CUDA
-toolkit, resident process or GUI is required. Python is only used to author the
-documentation and brand assets.
+`ruststa` defaults to `--device auto` (honoring `$RUSTEDA_DEVICE`) and always
+falls back safely to pure-Rust CPU execution when no GPU runtime is compiled or
+present. No Python, GPU driver, CUDA toolkit, resident process, or GUI is required.
+Python is only used to author the documentation and brand assets.
 
-For CUDA, build `ruststa-cli` with `--features cuda` and read the
-[backend requirements](backends.md). Build-time availability and runtime device
-availability are separate checks.
+For GPU acceleration, build `ruststa-cli` with `--features metal` (Apple Silicon
+macOS) or `--features cuda` (NVIDIA) and read the [backend requirements](backends.md).
+Build-time availability and runtime device availability are separate checks.
 
 ## Build within a memory budget
 

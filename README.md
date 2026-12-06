@@ -25,6 +25,7 @@ In traditional RTL-to-GDS flows like LibreLane, **OpenSTA** is launched up to **
 - **Full Signoff Timing & Signal Integrity**: Supports multi-corner NLDM + **CCS high-resistance driver modeling**, **Exact Common Path Pessimism Removal (CPPR)**, **generated clocks** (`create_generated_clock`), **decoupled PVT × RC scenario matrices**, and **Crosstalk / Signal Integrity (SI)** — all verified `< 1 ps` against OpenSTA 3.2.0.
 - **Pure-Rust VCD/SAIF Power Engine (`ruststa power`)**: Streams VCD (directly from `RustSim`) and SAIF switching activity into internal/switching/leakage power reports and binary `power.rbin` tables consumed directly by `RustROAD ir-drop` and `rustroad pdn`.
 - **Zero-Clone Incremental `Arc<TimingLib>` Engine**: Shares parsed Liberty tables across incremental ECO sessions, powering `RustROAD`'s in-memory `rustroad-resizer` at **3.04×–3.15× speedup** with bit-identical results across `1 / 2 / 4 / 8` threads.
+- **Unified `--device auto` & Apple Metal / CUDA Propagation**: Defaults to `--device auto` (honoring `$RUSTEDA_DEVICE`) via `rusteda-compute`, automatically keeping single-pass small/medium runs on multi-core CPU (`rayon`, avoiding host-to-GPU upload overhead) while supporting Apple Silicon Metal DF64/F32 (`10.2 ms` DF64 / `10.1 ms` F32 kernel on 722k nodes / 1M arcs, **5.65×** vs 1T / **1.19×** vs 12T kernel, `≤ 1e-11` vs CPU `f64`) and NVIDIA CUDA propagation, with guaranteed CPU fallback under `auto` whenever no GPU is compiled or available.
 
 ---
 
@@ -41,15 +42,16 @@ All measurements come from receipt-backed comparisons on identical netlists, Lib
 | **Phase 10 3-PDK live parity** (20/20 corners, incl. SRAM) | **≤ 0.2978 ps max Δ** | OpenSTA 3.2.0 | **20 / 20 PASS (< 1 ps)** |
 | **CPPR, Generated Clocks, SI/Crosstalk, CCS, Power** | **All verified** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** |
 | **Zero-clone `Arc<TimingLib>` incremental ECO** | **3.04×–3.15×** | Cold session reload | **Powers `rustroad resize`** |
+| **Apple M6 Metal DF64 / F32 propagation kernel** (`722k` nodes / `1M` arcs) | **10.2 ms / 10.1 ms** | `57.6 ms` (1T) / `12.1 ms` (12T) CPU | **5.65× vs 1T · 1.19× vs 12T kernel** (`≤ 1e-11` DF64) |
 
 ---
 
 ## Core Capabilities
 
 - **NLDM + CCS + SPEF RC Waveforms**: 1D–3D Liberty lookup tables, CCS high-R driver receiver models, SRAM macro timing, early/late OCV derates, Exact CPPR, generated clocks, decoupled PVT × RC scenarios, crosstalk/SI delta-delay, Elmore/effective-capacitance (`f64`) charge fitting, and propagated clocks.
-- **Deterministic Parallel Timing Graph**: Contiguous SoA/CSR buffers (`rusteda-compute`) with level-parallel Rayon execution, `O(V + E)` topological DP, heap-bounded top-K path extraction (`--max-paths`, `--max-expansions`), and SCC cycle detection.
-- **Streaming Power & SDF Export**: `ruststa power` (vectorless, streaming VCD, SAIF → JSON + `power.rbin`) and IEEE 1497 SDF export for `RustSim` gate-level timing verification.
-- **Agent-Ready Workspace CLI**: Shared mmap workspace (`--workspace`, `--base-rev`), shell-safe handles (`path1`, `rev3`), explicit scope fields (`corner`, `wire_model`, `unconstrained_endpoints`), and `rusteda.v1` JSON.
+- **Deterministic Parallel Timing Graph**: Contiguous SoA/CSR buffers (`rusteda-compute`) with level-parallel Rayon CPU, Apple Silicon Metal DF64/F32, and NVIDIA CUDA backends, `O(V + E)` topological DP, heap-bounded top-K path extraction (`--max-paths`, `--max-expansions`), and SCC cycle detection.
+- **Streaming Power & SDF Export**: `ruststa power` (vectorless, streaming VCD, SAIF → human-readable `--format text` or `rusteda.v1` JSON + `power.rbin`) and IEEE 1497 SDF export for `RustSim` gate-level timing verification.
+- **Agent-Ready Workspace CLI**: Shared mmap workspace (`--workspace`, `--base-rev`), unified global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0` (all logical CPUs), `--format <text|json>`, shell-safe handles (`path1`, `rev3`), and explicit scope fields (`corner`, `wire_model`, `unconstrained_endpoints`).
 
 ## Quick Start
 
@@ -57,25 +59,25 @@ All measurements come from receipt-backed comparisons on identical netlists, Lib
 # Build the CLIs (or via superproject: ./dev build RustSTA --release)
 cargo build --locked --release -p rusteda-cli -p ruststa-cli
 
-# Import design, run multi-corner STA, inspect worst path, and compute VCD power
+# Import design, run multi-corner STA (--device auto default), inspect summary & VCD power
 WS=.work/timing_ws
 rusteda init --workspace "$WS" --format json
 rusteda import --workspace "$WS" --base-rev rev0 \
   --lib cells_tt.lib --corner tt --spef routed.spef --spef-corner tt \
   --netlist routed.v --sdc design.sdc --format json
-ruststa run --workspace "$WS" --base-rev rev1 \
-  --threads 4 --max-paths 10 --max-state-gib 2 --format json
-ruststa report --workspace "$WS" --rev rev2 --section summary --format json
+ruststa --device auto run --workspace "$WS" --base-rev rev1 \
+  --threads 0 --max-paths 10 --max-state-gib 2 --format json
+ruststa report --workspace "$WS" --rev rev2 --section summary --format text
 ruststa power --workspace "$WS" --rev rev2 --lib cells_tt.lib \
   --vcd activity.vcd --vcd-scope tb/dut --out-rbin power.rbin --format json
 ```
 
-See [Quickstart](docs/guide/quickstart.md), [CLI Reference](docs/reference/cli.md), and [SPEF & RC Waveforms](docs/guide/spef.md).
+See [Quickstart](docs/guide/quickstart.md), [Backends & `--device auto`](docs/guide/backends.md), [CLI Reference](docs/reference/cli.md), and [SPEF & RC Waveforms](docs/guide/spef.md).
 
 ## Honest Scope & Known Limits
 
 - **Explicit diagnostics on edge cases**: ECSM current models and exotic SDC exceptions outside the supported subset emit explicit coded diagnostics rather than silent approximations.
-- **CPU baseline vs GPU experiments**: Deterministic Rayon CPU execution is the qualified baseline; optional CUDA/Ngspice cross-check paths remain separate experimental tracks.
+- **CPU baseline & GPU scheduling**: Deterministic Rayon `f64` CPU execution is the signoff baseline. Under `--device auto` (default), single-pass runs stay on CPU to avoid graph-upload latency (`65.5 ms` single-shot vs `12.1 ms` 12T CPU), while multi-corner/resident GPU sessions can engage Apple Metal DF64/F32 or NVIDIA CUDA (falling back safely to CPU if no GPU is available).
 - **Historical records**: Archived host campaigns and allocator RSS root-cause analyses are documented in [Development Status](docs/development-status.md) and [RustEDA Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/).
 
 ## License

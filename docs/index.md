@@ -23,6 +23,7 @@ Clean-room, deterministic multi-corner **Static Timing Analysis (STA)**, **Exact
 | **Same-SPEF OpenSTA parity** (Ibex TT + SS / Phase 10 20 corners) | **≤ 0.270 ps / ≤ 0.298 ps** | Reference | **Pass (< 1 ps gate)** |
 | **Signoff features** (CPPR, gen-clocks, PVT×RC, SI, CCS, VCD/SAIF power) | **Native pure Rust** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** |
 | **Incremental ECO (`Arc<TimingLib>`)** | **3.04×–3.15× faster** | Cold reload | **Powers `rustroad resize`** |
+| **Metal DF64 / F32 kernel** (`722k` nodes / `1M` arcs) | **10.2 ms / 10.1 ms** | `57.6` (1T) / `12.1 ms` (12T) | **5.65× vs 1T · `--device auto` safe fallback** |
 
 ## Guides & Reference
 
