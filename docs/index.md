@@ -1,8 +1,13 @@
+---
+title: RustSTA — Pure-Rust Multi-Corner Static Timing, SI & Power Engine
+description: Clean-room pure-Rust multi-corner Static Timing Analysis (2x faster than OpenSTA, <=0.27 ps parity) with Exact CPPR, generated clocks, crosstalk/SI, CCS, VCD/SAIF power, and Arc<TimingLib> incremental ECOs.
+---
+
 # RustSTA
 
-Clean-room, deterministic multi-corner static timing analysis with sub-picosecond OpenSTA parity, bounded path extraction, and shared memory-mapped workspaces.
+Clean-room, deterministic multi-corner **Static Timing Analysis (STA)**, **Exact CPPR**, **generated clocks**, **decoupled PVT × RC corners**, **crosstalk / signal integrity (SI)**, **CCS high-resistance driver modeling**, and **VCD/SAIF power analysis** in pure Rust — with sub-picosecond OpenSTA parity (`≤ 0.27–0.30 ps`), zero-clone `Arc<TimingLib>` incremental ECOs, and shared memory-mapped workspaces.
 
-[All RustEDA modules](https://lab-emi.github.io/RustEDA/) · [Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/) · [Development status](development-status.md)
+[All RustEDA modules](https://lab-emi.github.io/RustEDA/) · [Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/) · [Phase 10 Campaign](https://lab-emi.github.io/RustEDA/benchmarks/phase10-pure-rust-campaign/) · [Development status](development-status.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/ruststa-banner.svg">
@@ -11,12 +16,13 @@ Clean-room, deterministic multi-corner static timing analysis with sub-picosecon
 
 ## Highlights
 
-| Benchmark (receipt-backed) | RustSTA | OpenSTA 3.1.0 | Delta |
+| Benchmark / Gate (receipt-backed) | RustSTA | OpenSTA 3.1 / 3.2 | Delta |
 | --- | ---: | ---: | --- |
-| **TT + SS timing wall time** (Ibex, 4T / 2T) | **2.82 s / 3.91 s** | 5.47 s / 6.08 s | **1.94–2.0× faster** |
-| **Worst peak RSS** (4T / 2T) | **150.5 MiB / 121.2 MiB** | 172.2 MiB / 172.0 MiB | **-12.6% / -29.5% RAM** |
-| **Same-SPEF OpenSTA parity** (Ibex TT + SS) | **≤ 0.270 ps max Δ** | Reference | **Pass (< 1 ps gate)** |
-| **Dual-PDK suite** (332 values, SKY130 / GF180) | **0.036 / 0.049 ps** | Reference | **Bit-exact 1/2/8T replay** |
+| **TT + SS timing wall time** (Ibex, 4T / 2T) | **2.82 s / 3.91 s** | `5.47 s / 6.08 s` | **1.94–2.0× faster** |
+| **Worst peak RSS** (4T / 2T) | **150.5 MiB / 121.2 MiB** | `172.2 MiB / 172.0 MiB` | **−12.6% / −29.5% RAM** |
+| **Same-SPEF OpenSTA parity** (Ibex TT + SS / Phase 10 20 corners) | **≤ 0.270 ps / ≤ 0.298 ps** | Reference | **Pass (< 1 ps gate)** |
+| **Signoff features** (CPPR, gen-clocks, PVT×RC, SI, CCS, VCD/SAIF power) | **Native pure Rust** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** |
+| **Incremental ECO (`Arc<TimingLib>`)** | **3.04×–3.15× faster** | Cold reload | **Powers `rustroad resize`** |
 
 ## Guides & Reference
 
@@ -26,5 +32,5 @@ Clean-room, deterministic multi-corner static timing analysis with sub-picosecon
 
 ## Known Limits
 
-- Generated clocks, CPPR, CCS/ECSM, and crosstalk remain outside current supported flow scope and emit explicit diagnostics.
+- ECSM current-source tables and unsupported exotic SDC commands emit explicit coded diagnostics rather than silent approximations.
 - Historical campaigns and memory/RSS follow-ups are preserved in [Development status](development-status.md) and [RustEDA Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/).
