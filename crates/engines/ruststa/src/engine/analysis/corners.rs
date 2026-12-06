@@ -702,9 +702,18 @@ fn si_forward(
         false,
     )?;
     let (backend, precision) = resolve_propagation_backend(&lowered, 1, options, None)?;
-    lowered
-        .propagate(backend, precision, ctx)
-        .map_err(|e| lower::compute_error_diag(&e))
+    match lowered.propagate(backend, precision, ctx) {
+        Ok(res) => Ok(res),
+        Err(_)
+            if options.device == Some(rusteda_compute::device::DeviceChoice::Auto)
+                && backend != lower::BackendKind::Cpu =>
+        {
+            lowered
+                .propagate(lower::BackendKind::Cpu, lower::Precision::F64, ctx)
+                .map_err(|e| lower::compute_error_diag(&e))
+        }
+        Err(e) => Err(lower::compute_error_diag(&e)),
+    }
 }
 
 fn iterate_si(
@@ -907,9 +916,18 @@ pub(super) fn analyze_prepared_corner(
     )?;
     let propagated = match propagation {
         Propagation::Full => {
-            let res = lowered
-                .propagate(prop_backend, prop_precision, ctx)
-                .map_err(|e| lower::compute_error_diag(&e))?;
+            let res = match lowered.propagate(prop_backend, prop_precision, ctx) {
+                Ok(res) => res,
+                Err(_)
+                    if options.device == Some(rusteda_compute::device::DeviceChoice::Auto)
+                        && prop_backend != lower::BackendKind::Cpu =>
+                {
+                    lowered
+                        .propagate(lower::BackendKind::Cpu, lower::Precision::F64, ctx)
+                        .map_err(|e| lower::compute_error_diag(&e))?
+                }
+                Err(e) => return Err(lower::compute_error_diag(&e)),
+            };
             record.changed.push(None);
             record.seeds.push(graph.num_nodes());
             res
@@ -921,7 +939,7 @@ pub(super) fn analyze_prepared_corner(
                     format!("the earlier analysis has no corner '{corner_name}'"),
                 )
             })?;
-            let (res, changed, seeds) = propagate_forward_cone(
+            let (res, changed, seeds) = match propagate_forward_cone(
                 Some(prior.graph),
                 Some(pc.lowered),
                 pc.node_values,
@@ -931,8 +949,27 @@ pub(super) fn analyze_prepared_corner(
                 prop_backend,
                 prop_precision,
                 ctx,
-            )
-            .map_err(|e| lower::compute_error_diag(&e))?;
+            ) {
+                Ok(out) => out,
+                Err(_)
+                    if options.device == Some(rusteda_compute::device::DeviceChoice::Auto)
+                        && prop_backend != lower::BackendKind::Cpu =>
+                {
+                    propagate_forward_cone(
+                        Some(prior.graph),
+                        Some(pc.lowered),
+                        pc.node_values,
+                        graph,
+                        &lowered,
+                        mapping,
+                        lower::BackendKind::Cpu,
+                        lower::Precision::F64,
+                        ctx,
+                    )
+                    .map_err(|e| lower::compute_error_diag(&e))?
+                }
+                Err(e) => return Err(lower::compute_error_diag(&e)),
+            };
             record.changed.push(Some(changed));
             record.seeds.push(seeds);
             res
