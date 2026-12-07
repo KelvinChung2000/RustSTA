@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
+use rayon::prelude::*;
 use rusteda_core::liberty::{Func, Table, Template};
 use rusteda_formats::liberty::parse_function;
 
@@ -71,21 +72,28 @@ pub(super) fn read_files(
         .flat_map(|corner| corner.libs)
         .map(|lib| lib.name.as_str())
         .collect();
+    let parsed: Vec<Result<ExtraLibrary, PowerError>> = paths
+        .par_iter()
+        .map(|path| {
+            let result = (|| {
+                let reader = BufReader::new(File::open(path)?);
+                read(reader, &cells, limits)
+            })();
+            let library = result
+                .map_err(|error| PowerError::input(format!("{}: {error}", path.display())))?;
+            if !names.contains(library.name.as_str()) {
+                return Err(PowerError::input(format!(
+                    "{}: Liberty library {:?} does not match a selected revision library",
+                    path.display(),
+                    library.name
+                )));
+            }
+            Ok(library)
+        })
+        .collect();
     let mut libraries = BTreeMap::new();
-    for path in paths {
-        let result = (|| {
-            let reader = BufReader::new(File::open(path)?);
-            read(reader, &cells, limits)
-        })();
-        let library =
-            result.map_err(|error| PowerError::input(format!("{}: {error}", path.display())))?;
-        if !names.contains(library.name.as_str()) {
-            return Err(PowerError::input(format!(
-                "{}: Liberty library {:?} does not match a selected revision library",
-                path.display(),
-                library.name
-            )));
-        }
+    for library in parsed {
+        let library = library?;
         let name = library.name.clone();
         if libraries.insert(name.clone(), library).is_some() {
             return Err(PowerError::input(format!(

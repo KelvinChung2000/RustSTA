@@ -480,7 +480,7 @@ fn build_endpoint_req(n_nodes: usize, ntags: u32, records: &[SlackRecord]) -> Ve
 pub fn propagate_backward_all(
     graph: &TimingGraph,
     lowered: &LoweredCorner<'_>,
-    propagated: &LoweredResult,
+    _propagated: &LoweredResult,
     node_values: &TimingValues,
     records: &[SlackRecord],
 ) -> CornerBackwardState {
@@ -498,10 +498,11 @@ pub fn propagate_backward_all(
         let src_node = order[src_pos].index();
         eval_backward_pos(
             src_pos,
+            src_node,
             &endpoint_req[src_node * w..(src_node + 1) * w],
             &out_csr,
             lowered,
-            &propagated.values,
+            node_values,
             &pos_req,
             &mut row_buf,
         );
@@ -653,10 +654,11 @@ pub fn propagate_backward_cone(
             let src_node = new_order[src_pos].index();
             eval_backward_pos(
                 src_pos,
+                src_node,
                 &endpoint_req[src_node * w..(src_node + 1) * w],
                 &new_out_csr,
                 new_lowered,
-                &new_propagated.values,
+                new_node_values,
                 &pos_req,
                 &mut row_buf,
             );
@@ -768,10 +770,11 @@ fn out_arcs_equivalent(
 
 fn eval_backward_pos(
     src_pos: usize,
+    src_node: usize,
     ep_req_row: &[f64],
     out_csr: &OutgoingCsr,
     lowered: &LoweredCorner<'_>,
-    pos_values: &TimingValues,
+    node_values: &TimingValues,
     pos_req: &[f64],
     out_row: &mut [f64],
 ) {
@@ -804,7 +807,7 @@ fn eval_backward_pos(
                     continue;
                 }
                 for an_i in 0..2 {
-                    let s = pos_values.transition(src_pos, ti, an_i);
+                    let s = node_values.transition(src_node, ti, an_i);
                     if s == absent(an_i) || !s.is_finite() {
                         continue;
                     }
@@ -845,7 +848,7 @@ fn eval_backward_pos(
                             if !r_dst.is_finite() {
                                 continue;
                             }
-                            let x = pos_values.arrival(src_pos, src_t, ti, an_i);
+                            let x = node_values.arrival(src_node, src_t, ti, an_i);
                             if x == absent(an_i) || !x.is_finite() {
                                 continue;
                             }

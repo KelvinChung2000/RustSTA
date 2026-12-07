@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use rusteda_core::liberty::{Cell, Direction, Func, Library, Pin, Table, TimingSense};
 
@@ -12,7 +13,7 @@ use crate::engine::analysis::{CornerAnalysis, EngineAnalysis};
 use crate::engine::input::netview::{NetTarget, NetlistView};
 use crate::engine::types::{An, Tr};
 
-use super::activity::{CellLogic, Instance, bind_nodes, propagate};
+use super::activity::{CellLogic, Instance, State, bind_nodes, propagate};
 use super::lib_extra::{ExtraCell, ExtraLibrary};
 use super::logic::{Expr, sensitivity};
 use super::stream::hierarchy_separators;
@@ -25,12 +26,53 @@ const PF: f64 = 1e-12;
 const NS: f64 = 1e-9;
 const NW: f64 = 1e-9;
 
+pub(super) struct SharedActivity {
+    time_unit_ns: f64,
+    state: State,
+}
+
+pub(super) fn prepare_activity(
+    analysis: &EngineAnalysis<'_>,
+    libs: &[Library],
+    measured: &BTreeMap<NetRow, Activity>,
+    options: &PowerOptions,
+) -> Result<SharedActivity, PowerError> {
+    let view = &analysis.netview;
+    let mut by_name = FxHashMap::default();
+    for lib in libs {
+        for cell in &lib.cells {
+            by_name.entry(cell.name.as_str()).or_insert((lib, cell));
+        }
+    }
+    let logic: Vec<_> = (0..view.num_cells())
+        .map(|row| {
+            let (_, cell) = by_name[view.cell_name(row as u32)];
+            CellLogic::new(view, row as u32, cell)
+        })
+        .collect();
+    let lib = &libs[0];
+    let time_unit_ns = positive_or(lib.time_unit_ns, lib.units.time.scale);
+    let state = propagate(
+        view,
+        &logic,
+        &analysis.constraints,
+        measured,
+        time_unit_ns,
+        options,
+    )?;
+    Ok(SharedActivity {
+        time_unit_ns,
+        state,
+    })
+}
+
 pub(super) fn corner(
     analysis: &EngineAnalysis<'_>,
     timing: &CornerAnalysis,
     libs: &[Library],
     extras: &BTreeMap<String, ExtraLibrary>,
     measured: &BTreeMap<NetRow, Activity>,
+    shared: Option<&SharedActivity>,
     options: &PowerOptions,
 ) -> Result<CornerPowerReport, PowerError> {
     let view = &analysis.netview;
@@ -57,48 +99,61 @@ pub(super) fn corner(
         .map(|(&(lib, cell, extra), logic)| PowerModel::new(lib, cell, extra, logic))
         .collect();
     let lib = &libs[0];
-    let state = propagate(
-        view,
-        &logic,
-        &analysis.constraints,
-        measured,
-        positive_or(lib.time_unit_ns, lib.units.time.scale),
-        options,
-    )?;
+    let time_unit_ns = positive_or(lib.time_unit_ns, lib.units.time.scale);
+    let owned_state;
+    let state = if let Some(s) = shared.filter(|s| (s.time_unit_ns - time_unit_ns).abs() <= 1e-12) {
+        &s.state
+    } else {
+        owned_state = propagate(
+            view,
+            &logic,
+            &analysis.constraints,
+            measured,
+            time_unit_ns,
+            options,
+        )?;
+        &owned_state
+    };
     let caps = canonical_loads(view, timing);
     let calculator = Calculator {
         timing,
         caps: &caps,
     };
-    let mut nodes = Vec::new();
-    let mut scratch = Vec::new();
-    let mut instances = Vec::with_capacity(view.num_instances());
-    for (row, instance) in view.frozen().instances.iter().enumerate() {
-        let cell = instance.cell as usize;
-        let model = &power[cell];
-        bind_nodes(view, row as u32, logic[cell].pins.len(), &mut nodes);
-        let instance = Instance {
-            view,
-            logic: &logic[cell],
-            nodes: &nodes,
-            state: &state,
-        };
-        let row_power = calculator.instance(&instance, model, &mut scratch);
-        let name = view.instance_name(row as u32);
-        if !row_power.values().iter().all(|value| value.is_finite()) {
-            return Err(PowerError::input(format!(
-                "non-finite power for instance {name}"
-            )));
-        }
-        let group = power_group(model.cell, &instance, timing);
-        instances.push(InstancePower {
-            name: name.to_owned(),
-            cell: model.cell.name.clone(),
-            group,
-            power: row_power,
-        });
-    }
-    instances.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let mut instances: Vec<InstancePower> = view
+        .frozen()
+        .instances
+        .par_iter()
+        .enumerate()
+        .map_init(
+            || (Vec::new(), Vec::new()),
+            |(nodes, scratch), (row, instance)| {
+                let cell = instance.cell as usize;
+                let model = &power[cell];
+                bind_nodes(view, row as u32, logic[cell].pins.len(), nodes);
+                let instance = Instance {
+                    view,
+                    logic: &logic[cell],
+                    nodes,
+                    state,
+                };
+                let row_power = calculator.instance(&instance, model, scratch);
+                let name = view.instance_name(row as u32);
+                if !row_power.values().iter().all(|value| value.is_finite()) {
+                    return Err(PowerError::input(format!(
+                        "non-finite power for instance {name}"
+                    )));
+                }
+                let group = power_group(model.cell, &instance, timing);
+                Ok(InstancePower {
+                    name: name.to_owned(),
+                    cell: model.cell.name.clone(),
+                    group,
+                    power: row_power,
+                })
+            },
+        )
+        .collect::<Result<Vec<_>, PowerError>>()?;
+    instances.par_sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
     let mut groups = GroupPowerSummary::default();
     let mut hierarchy: BTreeMap<&str, HierarchyPower> = BTreeMap::new();

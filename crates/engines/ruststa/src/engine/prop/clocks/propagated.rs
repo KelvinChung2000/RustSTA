@@ -524,15 +524,20 @@ pub fn build_model(
             .iter()
             .any(|a| a[0].is_finite() && a[1].is_finite() && a[0] != a[1])
     });
+    // Dense per-launch tag splitting is O(N * F) in memory and time; only enable it
+    // for small sequential counts where every launch gets its own propagation tag.
+    // On larger designs, propagation stays O(N * #clocks) and CPPR traces launch
+    // provenance directly from the winning predecessor chain.
+    const DENSE_SPLIT_LAUNCH_CAP: usize = 128;
+    let split_launches = options.cppr
+        && (has_spread || options.crosstalk)
+        && graph.launches().len() <= DENSE_SPLIT_LAUNCH_CAP;
     model.set_propagated(Arc::new(PropagatedClocks {
         values,
         rank,
         order: graph.order().to_vec(),
         has_spread,
-        // SI can introduce clock arrival spread between iterations. Preserve tag identities
-        // across the grounded and coupled passes so reports compare the same paths.
-        split_launches: options.cppr
-            && (has_spread || options.crosstalk || constraints.corner_units.len() > 1),
+        split_launches,
         all_physical,
     }));
     Ok(model)

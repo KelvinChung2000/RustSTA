@@ -350,10 +350,15 @@ pub fn analyze_power<'a>(
         &analysis.netview,
         &options.limits,
     )?;
+    let shared_state = corners
+        .first()
+        .map(|first| calc::prepare_activity(&analysis, first.libs, &measured, options))
+        .transpose()?;
+    use rayon::prelude::*;
     let corners = analysis
         .corners
-        .iter()
-        .zip(corners)
+        .par_iter()
+        .zip(corners.par_iter())
         .map(|(timing_corner, corner)| {
             calc::corner(
                 &analysis,
@@ -361,6 +366,7 @@ pub fn analyze_power<'a>(
                 corner.libs,
                 &extras,
                 &measured,
+                shared_state.as_ref(),
                 options,
             )
         })

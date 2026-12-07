@@ -17,12 +17,13 @@ use ruststa::engine::power::{
     Activity, ActivityInput, CornerPowerReport, Power, PowerError, PowerOptions, PowerReport,
     analyze_power, rbin, vcd,
 };
+use ruststa::engine::store::StaStore;
 use ruststa::engine::types::{NetRow, NodeId};
 
 use crate::args::{Format, PowerArgs};
 use crate::ws_io::{
     analysis_error, compile_constraints, load_corner_libraries, load_parasitics_for_one_analysis,
-    load_sdc_from_revision,
+    load_sdc_from_revision, map_store_error,
 };
 
 /// Diagnostic code emitted when corner power feedback propagation reaches its pass limit.
@@ -62,8 +63,39 @@ pub(super) fn exec_power(
         Sdc::default()
     };
     let constraints = compile_constraints(&sdc, &frozen, &corners, diags)?;
+    let scenarios = if let Ok(store) = StaStore::open_rev(&rev) {
+        let scope = store.query_scope().map_err(map_store_error)?;
+        if requested.is_empty() {
+            scope.scenarios
+        } else {
+            scope
+                .scenarios
+                .into_iter()
+                .filter(|s| {
+                    corner_names
+                        .iter()
+                        .any(|c| c == &s.name || c == &s.pvt_corner)
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+    let rc_names: Vec<String> = if scenarios.is_empty() {
+        corner_names.clone()
+    } else {
+        let mut names: Vec<String> = scenarios
+            .iter()
+            .filter_map(|s| s.rc_corner.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
     let timing = AnalysisOptions {
-        parasitics: load_parasitics_for_one_analysis(&rev, &corner_names)?,
+        parasitics: load_parasitics_for_one_analysis(&rev, &rc_names)?,
+        scenarios,
+        concurrent_corners: true,
         ..AnalysisOptions::default()
     };
     let activity = if let Some(path) = &args.vcd {

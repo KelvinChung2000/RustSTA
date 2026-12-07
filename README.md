@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Clean-room, deterministic pure-Rust static timing analysis (STA), Exact CPPR, crosstalk/SI, CCS driver modeling, and VCD/SAIF power analysis.</strong><br>
-  2.0× faster than OpenSTA · ≤ 0.27 ps parity · 12.6%–29.5% less RAM · Zero-clone <code>Arc&lt;TimingLib&gt;</code> incremental ECO engine · Three open PDKs<br><br>
+  2.0–3.5× faster per corner than OpenSTA 3.2 · ≤ 0.27 ps / ≤ 0.02% Fmax parity · 12.6%–29.5% less RAM · Zero-clone <code>Arc&lt;TimingLib&gt;</code> ECO engine · Three open PDKs<br><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/ruststa/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="https://lab-emi.github.io/RustEDA/benchmarks/">Benchmarks</a> ·
@@ -36,6 +36,7 @@ All measurements come from receipt-backed comparisons on identical netlists, Lib
 | Benchmark / Verification Gate | RustSTA | Reference (`OpenSTA 3.1 / 3.2`) | RustSTA Delta |
 | --- | ---: | ---: | --- |
 | **TT + SS timing wall time** (Ibex, 4T / 2T) | **2.82 s / 3.91 s** | `5.47 s / 6.08 s` | **1.94–2.0× faster** (`1.6×` at 2T) |
+| **Multi-design 3-corner signoff** (`sha256` / `picorv32` / `aes` / `sky130`, M6 12T) | **1.67 / 2.62 / 3.04 / 1.17 s** (SS+TT+FF) | OpenSTA 3.2.0 (`2.64 / 6.15 / 5.83 / 2.47 s` for 2 corners) | **1.58×–2.35× faster** (`~2.4–3.5×`/corner), **≤ 0.02% Fmax Δ**, `0/0/0` DRVs |
 | **Worst peak RSS** (4T / 2T) | **150.5 MiB / 121.2 MiB** | `172.2 MiB / 172.0 MiB` | **−12.6% / −29.5% less RAM** |
 | **In-flow static timing stage** (Ibex SG13G2) | **26.96 s** | `138.93 s` (LibreLane 6×) | **5.2× faster** |
 | **Same-SPEF Ibex parity** (8 TT/SS worst slacks) | **≤ 0.270 ps max Δ** | OpenSTA 3.1.0 | **Pass (< 1 ps gate)** |

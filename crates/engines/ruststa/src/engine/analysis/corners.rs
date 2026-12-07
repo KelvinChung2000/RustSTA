@@ -978,11 +978,9 @@ pub(super) fn analyze_prepared_corner(
     record.evaluated.push(propagated.stats.nodes_evaluated);
     let node_values = propagated.to_node_order(graph);
     let mut propagated = propagated;
-    // Everything after the propagation reads the node-ordered copy, which holds the same values;
-    // a table-only corner releases the level-ordered ones at once.
-    if keep_lowered == KeepLowered::ForTable {
-        propagated.values = Default::default();
-    }
+    // Everything after the propagation (including backward passes) reads the node-ordered
+    // copy, which holds the exact same values; release the duplicate level-ordered buffers.
+    propagated.values = Default::default();
     clock.finish();
     // Static transitions of the pins without a propagated one, for the design rules (STA-REQ-0809).
     let statics = static_transitions(

@@ -651,9 +651,8 @@ impl<'a> EngineAnalysis<'a> {
         // order, so the analysis is the one of the corner-by-corner loop below; the first error
         // in corner order is returned.
         let threads_per_corner = if options.concurrent_corners { 1 } else { 2 };
-        let concurrent = corners.len() > 1
-            && rayon::current_num_threads() >= threads_per_corner * corners.len()
-            && matches!(propagation, Propagation::Full);
+        let concurrent =
+            corners.len() > 1 && rayon::current_num_threads() >= threads_per_corner * corners.len();
         // Each corner's start, `None` for a corner whose setup starts from nothing. A full
         // analysis with extracted parasitics binds every corner first (at once when its corners
         // run at once), so that a parsed extraction shared by the corners, or released once

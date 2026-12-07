@@ -1016,6 +1016,94 @@ pub fn load_parasitics_for_one_analysis(
     load_parasitics_with(rev, corners, true, None)
 }
 
+/// Parses a large standard SPEF across Rayon threads by splitting independent
+/// `*D_NET` blocks while sharing the `*SPEF`/`*NAME_MAP`/`*PORTS` header.
+/// Falls back to exact serial `spef::read` on small inputs, non-standard syntax,
+/// or any diagnostic/limit error so diagnostics and line numbers remain identical.
+fn read_spef_parallel(
+    source: &str,
+    limits: rusteda_formats::spef::Limits,
+) -> Result<rusteda_formats::spef::Spef, rusteda_formats::spef::Error> {
+    use rayon::prelude::*;
+    let serial = || rusteda_formats::spef::read(source, limits);
+    let threads = rayon::current_num_threads();
+    if source.len() < 1_000_000 || threads <= 1 {
+        return serial();
+    }
+    let bytes = source.as_bytes();
+    if bytes.windows(2).any(|w| w == b"/*") {
+        return serial();
+    }
+    let mut dnet_starts: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i + 8 < bytes.len() {
+        if bytes[i] == b'\n' && bytes[i + 1] == b'*' {
+            let rest = &bytes[i + 2..];
+            if rest.starts_with(b"D_NET") && rest.get(5).is_some_and(|b| matches!(b, b' ' | b'\t'))
+            {
+                dnet_starts.push(i + 1);
+            } else if rest.starts_with(b"R_NET") {
+                return serial();
+            }
+        }
+        i += 1;
+    }
+    if dnet_starts.len() < 64 {
+        return serial();
+    }
+    let header_end = dnet_starts[0];
+    if header_end > source.len() / 2 {
+        return serial();
+    }
+    let header = &source[..header_end];
+    let num_chunks = threads.clamp(2, 12).min(dnet_starts.len() / 16);
+    let nets_per_chunk = dnet_starts.len().div_ceil(num_chunks);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(num_chunks);
+    let mut idx = 0usize;
+    while idx < dnet_starts.len() {
+        let start = dnet_starts[idx];
+        let next_idx = (idx + nets_per_chunk).min(dnet_starts.len());
+        let end = if next_idx < dnet_starts.len() {
+            dnet_starts[next_idx]
+        } else {
+            source.len()
+        };
+        ranges.push((start, end));
+        idx = next_idx;
+    }
+    let parts: Result<Vec<rusteda_formats::spef::Spef>, rusteda_formats::spef::Error> = ranges
+        .par_iter()
+        .map(|&(start, end)| {
+            let body = &source[start..end];
+            let mut buf = String::with_capacity(header.len() + body.len());
+            buf.push_str(header);
+            buf.push_str(body);
+            rusteda_formats::spef::read(&buf, limits)
+        })
+        .collect();
+    let Ok(mut parts) = parts else {
+        return serial();
+    };
+    let mut iter = parts.drain(..);
+    let Some(mut merged) = iter.next() else {
+        return serial();
+    };
+    let extra_nets: usize = iter.as_slice().iter().map(|p| p.nets.len()).sum();
+    merged.nets.reserve(extra_nets);
+    for mut part in iter {
+        merged.nets.append(&mut part.nets);
+        merged.coupling_records = merged
+            .coupling_records
+            .saturating_add(part.coupling_records);
+        merged.node_count = merged.node_count.saturating_add(part.node_count);
+        merged.element_count = merged.element_count.saturating_add(part.element_count);
+    }
+    if merged.validate(limits).is_err() {
+        return serial();
+    }
+    Ok(merged)
+}
+
 fn load_parasitics_with(
     rev: &Revision,
     corners: &[String],
@@ -1093,12 +1181,7 @@ fn load_parasitics_with(
                 }
                 let source = std::str::from_utf8(rbin.section_bytes(section)?)
                     .map_err(|_| Error::input_rejected("SPEF table is not UTF-8"))?;
-                let parsed = std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| rusteda_formats::spef::read(source, limits))
-                        .join()
-                })
-                .map_err(|_| Error::internal("the SPEF parse panicked"))?;
+                let parsed = read_spef_parallel(source, limits);
                 Arc::new(parsed.map_err(|e| Error::input_rejected(e.to_string()))?)
             }
         };

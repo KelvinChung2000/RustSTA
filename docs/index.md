@@ -19,6 +19,7 @@ Clean-room, deterministic multi-corner **Static Timing Analysis (STA)**, **Exact
 | Benchmark / Gate (receipt-backed) | RustSTA | OpenSTA 3.1 / 3.2 | Delta |
 | --- | ---: | ---: | --- |
 | **TT + SS timing wall time** (Ibex, 4T / 2T) | **2.82 s / 3.91 s** | `5.47 s / 6.08 s` | **1.94–2.0× faster** |
+| **Multi-design 3-corner signoff** (IHP & SKY130, M6 12T) | **1.17–3.04 s** (SS+TT+FF) | `2.47–6.15 s` (2 corners) | **1.58×–2.35× faster** (`≤ 0.02%` Fmax Δ, `0/0/0` DRVs) |
 | **Worst peak RSS** (4T / 2T) | **150.5 MiB / 121.2 MiB** | `172.2 MiB / 172.0 MiB` | **−12.6% / −29.5% RAM** |
 | **Same-SPEF OpenSTA parity** (Ibex TT + SS / Phase 10 20 corners) | **≤ 0.270 ps / ≤ 0.298 ps** | Reference | **Pass (< 1 ps gate)** |
 | **Signoff features** (CPPR, gen-clocks, PVT×RC, SI, CCS, VCD/SAIF power) | **Native pure Rust** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** |
