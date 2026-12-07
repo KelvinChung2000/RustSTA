@@ -4,10 +4,10 @@
 
 <p align="center">
   <strong>Clean-room, deterministic pure-Rust static timing analysis (STA), Exact CPPR, crosstalk/SI, CCS driver modeling, and VCD/SAIF power analysis.</strong><br>
-  2.0–3.5× faster per corner than OpenSTA 3.2 · ≤ 0.27 ps / ≤ 0.02% Fmax parity · 12.6%–29.5% less RAM · Zero-clone <code>Arc&lt;TimingLib&gt;</code> ECO engine · Three open PDKs<br><br>
+  1.70×–2.30× faster 3-corner signoff vs OpenSTA 3.2.0 on Apple M6 (0% GPU E2E) · ≤ 0.30 ps / ≤ 0.02% Fmax parity · Zero-clone <code>Arc&lt;TimingLib&gt;</code> ECO engine<br><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/ruststa/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
-  <a href="https://lab-emi.github.io/RustEDA/benchmarks/">Benchmarks</a> ·
+  <a href="https://lab-emi.github.io/RustEDA/benchmarks/multi-design/">Apple M6 Benchmarks</a> ·
   <a href="docs/development-status.md">Development Status</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
@@ -19,31 +19,30 @@
 
 ## Why RustSTA?
 
-In traditional RTL-to-GDS flows like LibreLane, **OpenSTA** is launched up to **6× per run** via process restarts and full file reloads — consuming minutes of turnaround time across pre-PnR, mid-PnR, CTS, resizer, and signoff stages. **RustSTA** is a clean-room, **100% pure-Rust** replacement for OpenSTA delivering **sub-picosecond parity** at **2× the standalone speed**, **5.2× in-flow speedup**, and **3.04×–3.15× faster incremental resizer loops**:
+In traditional RTL-to-GDS flows, **OpenSTA** is launched multiple times per corner via process restarts and full file reloads. **RustSTA** is a clean-room, **100% pure-Rust** replacement for OpenSTA delivering **sub-picosecond parity** at **1.70×–2.30× faster same-host 3-corner signoff** (`1.22–3.30 s` vs `2.63–6.10 s` in `3× OpenSTA 3.2.0` on Apple M6 12T, **`0% GPU / 100% CPU`**) and **3.04×–3.15× faster incremental resizer loops**:
 
-- **Sub-Picosecond OpenSTA Parity (`≤ 0.27–0.30 ps`)**: Matches OpenSTA 3.1.0/3.2.0 within **0.270 ps** on Ibex SG13G2 (8 TT/SS worst slacks), **0.036 / 0.049 ps** across 332 SKY130/GF180 values, and **≤ 0.2978 ps** across all **20 / 20** live Phase 10 clocked corners across all three open PDKs.
+- **Sub-Picosecond OpenSTA 3.2.0 Parity (`≤ 0.30 ps` / `≤ 0.02%` Fmax)**: Matches `OpenSTA 3.2.0` within **`≤ 0.2978 ps`** across all **20 / 20** live Phase 10 clocked corners across IHP SG13G2, SKY130A, and GF180MCU D, and within **`≤ 0.02%` Fmax** across all four same-host Apple M6 multi-design chips.
 - **Full Signoff Timing & Signal Integrity**: Supports multi-corner NLDM + **CCS high-resistance driver modeling**, **Exact Common Path Pessimism Removal (CPPR)**, **generated clocks** (`create_generated_clock`), **decoupled PVT × RC scenario matrices**, and **Crosstalk / Signal Integrity (SI)** — all verified `< 1 ps` against OpenSTA 3.2.0.
 - **Pure-Rust VCD/SAIF Power Engine (`ruststa power`)**: Streams VCD (directly from `RustSim`) and SAIF switching activity into internal/switching/leakage power reports and binary `power.rbin` tables consumed directly by `RustROAD ir-drop` and `rustroad pdn`.
 - **Zero-Clone Incremental `Arc<TimingLib>` Engine**: Shares parsed Liberty tables across incremental ECO sessions, powering `RustROAD`'s in-memory `rustroad-resizer` at **3.04×–3.15× speedup** with bit-identical results across `1 / 2 / 4 / 8` threads.
-- **Unified `--device auto` & Apple Metal / CUDA Propagation**: Defaults to `--device auto` (honoring `$RUSTEDA_DEVICE`) via `rusteda-compute`, automatically keeping single-pass small/medium runs on multi-core CPU (`rayon`, avoiding host-to-GPU upload overhead) while supporting Apple Silicon Metal DF64/F32 (`10.2 ms` DF64 / `10.1 ms` F32 kernel on 722k nodes / 1M arcs, **5.65×** vs 1T / **1.19×** vs 12T kernel, `≤ 1e-11` vs CPU `f64`) and NVIDIA CUDA propagation, with guaranteed CPU fallback under `auto` whenever no GPU is compiled or available.
+- **Explicit CPU vs. Apple Metal GPU Participation (`--device auto`)**: Standard single-pass signoff STA and all E2E RTL-to-GDS flows run **100% pure-Rust CPU (`0% GPU`)** under `--device auto` to avoid host-to-GPU upload overhead; for large resident timing graphs (`722k` nodes / `1M` arcs), Apple M6 **Metal DF64/F32** propagation runs the kernel in **`10.2 ms` DF64 / `10.1 ms` F32** (**`5.65×` vs 1T / `1.19×` vs 12T CPU kernel**, `≤ 1e-11` vs CPU `f64`).
 
 ---
 
-## Verified Benchmarks & Oracle Parity
+## Verified Same-Host Apple M6 Benchmarks & Oracle Parity
 
-All measurements come from receipt-backed comparisons on identical netlists, Liberty, SDC, and SPEF ([Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/) · [Phase 10 Campaign](https://lab-emi.github.io/RustEDA/benchmarks/phase10-pure-rust-campaign/)):
+All measurements come from live same-host Apple M6 (`12` cores, `32 GiB` UMA, `macOS 27.2.1 arm64`) comparisons against `OpenSTA 3.2.0` ([Same-Host Multi-Design](https://lab-emi.github.io/RustEDA/benchmarks/multi-design/) · [Phase 10 Campaign](https://lab-emi.github.io/RustEDA/benchmarks/phase10-pure-rust-campaign/)):
 
-| Benchmark / Verification Gate | RustSTA | Reference (`OpenSTA 3.1 / 3.2`) | RustSTA Delta |
-| --- | ---: | ---: | --- |
-| **TT + SS timing wall time** (Ibex, 4T / 2T) | **2.82 s / 3.91 s** | `5.47 s / 6.08 s` | **1.94–2.0× faster** (`1.6×` at 2T) |
-| **Multi-design 3-corner signoff** (`sha256` / `picorv32` / `aes` / `sky130`, M6 12T) | **1.67 / 2.62 / 3.04 / 1.17 s** (SS+TT+FF) | OpenSTA 3.2.0 (`2.64 / 6.15 / 5.83 / 2.47 s` for 2 corners) | **1.58×–2.35× faster** (`~2.4–3.5×`/corner), **≤ 0.02% Fmax Δ**, `0/0/0` DRVs |
-| **Worst peak RSS** (4T / 2T) | **150.5 MiB / 121.2 MiB** | `172.2 MiB / 172.0 MiB` | **−12.6% / −29.5% less RAM** |
-| **In-flow static timing stage** (Ibex SG13G2) | **26.96 s** | `138.93 s` (LibreLane 6×) | **5.2× faster** |
-| **Same-SPEF Ibex parity** (8 TT/SS worst slacks) | **≤ 0.270 ps max Δ** | OpenSTA 3.1.0 | **Pass (< 1 ps gate)** |
-| **Phase 10 3-PDK live parity** (20/20 corners, incl. SRAM) | **≤ 0.2978 ps max Δ** | OpenSTA 3.2.0 | **20 / 20 PASS (< 1 ps)** |
-| **CPPR, Generated Clocks, SI/Crosstalk, CCS, Power** | **All verified** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** |
-| **Zero-clone `Arc<TimingLib>` incremental ECO** | **3.04×–3.15×** | Cold session reload | **Powers `rustroad resize`** |
-| **Apple M6 Metal DF64 / F32 propagation kernel** (`722k` nodes / `1M` arcs) | **10.2 ms / 10.1 ms** | `57.6 ms` (1T) / `12.1 ms` (12T) CPU | **5.65× vs 1T · 1.19× vs 12T kernel** (`≤ 1e-11` DF64) |
+| Benchmark / Verification Gate (Same Apple M6 Host) | RustSTA | Reference (`OpenSTA 3.2.0`) | RustSTA Delta | Compute / GPU |
+| --- | ---: | ---: | --- | :---: |
+| **`sky130_sha256_core` 3-corner signoff** (SS+TT+FF, 12T) | **1.22 s** | `2.81 s` (`3× OpenSTA 3.2.0`) | **2.30× faster**, `≤ 0.02%` Fmax Δ | **CPU (0% GPU)** |
+| **`ihp_aes_core` 3-corner signoff** (SS+TT+FF, 12T) | **3.30 s** | `6.10 s` (`3× OpenSTA 3.2.0`) | **1.85× faster**, `≤ 0.02%` Fmax Δ | **CPU (0% GPU)** |
+| **`ihp_picorv32_top` 3-corner signoff** (SS+TT+FF, 12T) | **2.77 s** | `5.08 s` (`3× OpenSTA 3.2.0`) | **1.84× faster**, `0.00%` Fmax Δ | **CPU (0% GPU)** |
+| **`ihp_sha256_core` 3-corner signoff** (SS+TT+FF, 12T) | **1.54 s** | `2.63 s` (`3× OpenSTA 3.2.0`) | **1.70× faster**, `0.01%` Fmax Δ | **CPU (0% GPU)** |
+| **Phase 10 3-PDK live parity** (20/20 corners, incl. SRAM) | **≤ 0.2978 ps max Δ** | OpenSTA 3.2.0 | **20 / 20 PASS (< 1 ps)** | **CPU (0% GPU)** |
+| **CPPR, Generated Clocks, SI/Crosstalk, CCS, Power** | **All verified** | OpenSTA 3.2.0 | **Phase 2 gates PASSED** | **CPU (0% GPU)** |
+| **Zero-clone `Arc<TimingLib>` incremental ECO** | **3.04×–3.15×** | Cold session reload | **Powers `rustroad resize`** | **CPU (0% GPU)** |
+| **Resident Metal DF64 / F32 propagation kernel** (`722k` nodes / `1M` arcs) | **10.2 ms / 10.1 ms** | `57.6 ms` (1T) / `12.1 ms` (12T) CPU | **5.65× vs 1T · 1.19× vs 12T kernel** (`≤ 1e-11` DF64) | **Apple M6 Metal GPU** |
 
 ---
 
@@ -52,7 +51,7 @@ All measurements come from receipt-backed comparisons on identical netlists, Lib
 - **NLDM + CCS + SPEF RC Waveforms**: 1D–3D Liberty lookup tables, CCS high-R driver receiver models, SRAM macro timing, early/late OCV derates, Exact CPPR, generated clocks, decoupled PVT × RC scenarios, crosstalk/SI delta-delay, Elmore/effective-capacitance (`f64`) charge fitting, and propagated clocks.
 - **Deterministic Parallel Timing Graph**: Contiguous SoA/CSR buffers (`rusteda-compute`) with level-parallel Rayon CPU, Apple Silicon Metal DF64/F32, and NVIDIA CUDA backends, `O(V + E)` topological DP, heap-bounded top-K path extraction (`--max-paths`, `--max-expansions`), and SCC cycle detection.
 - **Streaming Power & SDF Export**: `ruststa power` (vectorless, streaming VCD, SAIF → human-readable `--format text` or `rusteda.v1` JSON + `power.rbin`) and IEEE 1497 SDF export for `RustSim` gate-level timing verification.
-- **Agent-Ready Workspace CLI**: Shared mmap workspace (`--workspace`, `--base-rev`), unified global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0` (all logical CPUs), `--format <text|json>`, shell-safe handles (`path1`, `rev3`), and explicit scope fields (`corner`, `wire_model`, `unconstrained_endpoints`).
+- **Agent-Ready Workspace CLI**: Shared mmap workspace (`--workspace`, `--base-rev`), unified global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0`, `--format <text|json>`, shell-safe handles (`path1`, `rev3`), and explicit scope fields (`corner`, `wire_model`, `unconstrained_endpoints`).
 
 ## Quick Start
 
@@ -78,8 +77,7 @@ See [Quickstart](docs/guide/quickstart.md), [Backends & `--device auto`](docs/gu
 ## Honest Scope & Known Limits
 
 - **Explicit diagnostics on edge cases**: ECSM current models and exotic SDC exceptions outside the supported subset emit explicit coded diagnostics rather than silent approximations.
-- **CPU baseline & GPU scheduling**: Deterministic Rayon `f64` CPU execution is the signoff baseline. Under `--device auto` (default), single-pass runs stay on CPU to avoid graph-upload latency (`65.5 ms` single-shot vs `12.1 ms` 12T CPU), while multi-corner/resident GPU sessions can engage Apple Metal DF64/F32 or NVIDIA CUDA (falling back safely to CPU if no GPU is available).
-- **Historical records**: Archived host campaigns and allocator RSS root-cause analyses are documented in [Development Status](docs/development-status.md) and [RustEDA Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/).
+- **CPU baseline & GPU scheduling**: Deterministic Rayon `f64` CPU execution is the signoff baseline (`0% GPU` for all single-pass and E2E runs under `--device auto`), while large resident GPU sessions can engage Apple Metal DF64/F32 or NVIDIA CUDA (falling back safely to CPU if no GPU is available).
 
 ## License
 

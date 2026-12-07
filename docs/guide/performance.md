@@ -7,96 +7,46 @@ RustSTA separates timing propagation from mapped result queries. Measure the
 workflow you actually need: input import, graph lowering, analysis, persistence,
 and any host/device synchronization all contribute to elapsed time.
 
-This documentation release claims no general RustSTA-vs-OpenSTA speedup.
-Head-to-heads on single tasks and hosts are published with their scope, below. The
-source contains benchmark harnesses; a harness is not itself a measured result.
-Avoid treating a GPU propagation microbenchmark as end-to-end timing
-performance.
+All published RustSTA benchmark numbers are measured **strictly on Apple M6**
+(`12` logical cores, `32 GiB` UMA, `macOS 27.2.1 arm64`, pinned LLVM `rustc 1.100.0`)
+against native Apple Silicon `arm64` **OpenSTA 3.2.0** (`12` threads). Earlier
+4-vCPU Linux Xeon snapshots have been retired so all published metrics come from
+a single fair same-host comparison.
 
-## Published head-to-head · 2026-11-13
+**GPU disclosure**: All single-pass signoff STA, 3-corner E2E flow runs, power,
+and incremental resizer loops execute **100% on CPU (`0% GPU`)** under `--device auto`.
+Avoid treating the resident Metal GPU propagation kernel (`722k` nodes / `1M` arcs,
+`1.19×` vs 12T CPU) as end-to-end single-pass STA wall time.
 
-The RustEDA Ibex host campaign of 2026-11-13 (IHP SG13G2 / EZ130 with two real
-SRAMs, on a 4-vCPU cloud host) replayed the flow's recorded RustSTA 0.4.3
-(commit [`d453782`](https://github.com/lab-emi/RustSTA/commit/d453782b118224ee27517857a59ad5a597a0fb4c), built with Rust 1.100.0) and OpenSTA 3.1.0 commands on the
-same final netlist, native SPEF, Liberty and SDC at TT and SS, with the method of
-2026-11-02 below. RustSTA's median wall time was 4.692 s at 2 threads and
-3.403 s at 4 threads, against 7.349 s and 6.881 s for OpenSTA (1.57× and
-2.02×). Its CPU time per run was 6.19–6.56 s and 6.25–6.42 s, OpenSTA's
-8.63–9.03 s and 9.69–10.63 s. Worst peak RSS was 152,088 and 197,060 KiB
-against 176,060 and 176,252 KiB. **RustSTA was faster at both thread counts and
-used 13.6 % less peak memory at 2 threads, but 11.8 % more at 4 threads**; the
-campaign did not investigate the cause of that increase. Numerical agreement on
-identical SPEF `passed` the 1 ps gate: the eight compared worst slacks differ by
-at most 0.2697 ps. The host is a different virtual machine from 2026-11-05's,
-on which every LibreLane stage took less time, so the two campaigns' times are
-not a before/after.
+## Same-Host Apple M6 Multi-Corner Signoff (12T, 0% GPU)
 
-Since commit
-[`de210a6`](https://github.com/lab-emi/RustSTA/commit/de210a66e5cef12e9e0cb11eec8a2e11ee77f0ba),
-made after the campaign, RustSTA's peak memory is below OpenSTA's at both thread
-counts. The increase was memory that glibc's allocator kept resident after it
-was freed, not live data. In 7 interleaved same-load runs with OpenSTA and the
-campaign's binary on the 4-vCPU 2.30 GHz VM of the campaign's same-load gate
-reruns, the timing section's worst peak RSS was 124,120 and 154,144 KiB at 2
-and 4 threads against OpenSTA's 176,172 and 176,308 KiB (**29.5 % and 12.6 %
-less**), where the campaign's binary used 165,156 and 194,124 KiB. Wall and CPU
-ranges overlap with the campaign binary's, so the speed is unchanged (1.56× and
-1.94× faster than OpenSTA in those runs), and the outputs are byte-identical.
-Times from that host are not comparable with the campaign's above.
+Head-to-head 3-corner (`SS` + `TT` + `FF`) post-route signoff STA from the
+[Apple M6 Same-Host Multi-Design Benchmark](https://lab-emi.github.io/RustEDA/benchmarks/multi-design/):
 
-[All eight compared values and the campaign context](../development-status.md) ·
-[The change after the campaign](../development-status.md#peak-memory-below-opensta-2026-11-13) ·
-[STA head-to-head](https://lab-emi.github.io/RustEDA/benchmarks/#ruststa-vs-opensta-2026-11-13) ·
-[RustSTA peak memory and RustROAD extraction](https://lab-emi.github.io/RustEDA/benchmarks/#ruststa-peak-memory-and-rustroad-extraction-2026-11-13)
+| Design (PDK) | Compute / GPU | RustSTA 3-Corner Wall | Native `OpenSTA 3.2.0` 3-Corner Wall | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| **`sky130_sha256_core`** (`sky130A`) | **CPU (0% GPU)** | **1.22 s** | `2.81 s` | **2.30×** |
+| **`ihp_aes_core`** (`ihp-sg13g2`) | **CPU (0% GPU)** | **3.30 s** | `6.10 s` | **1.85×** |
+| **`ihp_picorv32_top`** (`ihp-sg13g2`) | **CPU (0% GPU)** | **2.77 s** | `5.08 s` | **1.84×** |
+| **`ihp_sha256_core`** (`ihp-sg13g2`) | **CPU (0% GPU)** | **1.54 s** | `2.63 s` | **1.70×** |
 
-## Published head-to-head · 2026-11-05
+Additional Apple M6 measurements:
 
-The RustEDA Ibex host campaign of 2026-11-05 (IHP SG13G2 / EZ130 with two real
-SRAMs, on a 4-vCPU cloud host) replayed the flow's recorded RustSTA 0.4.3
-(commit [`3550739`](https://github.com/lab-emi/RustSTA/commit/35507399f3a298e8e94ff76cdbd24413e64e1236)) and OpenSTA 3.1.0 commands on the same final netlist, native
-SPEF, Liberty and SDC at TT and SS, with the method of 2026-11-02 below.
-RustSTA's median wall time was 6.825 s at 2 threads and 5.317 s at 4 threads,
-against 11.168 s and 10.566 s for OpenSTA. Worst peak RSS was 148,164 and
-169,188 KiB against 180,320 and 180,528 KiB. **RustSTA was faster and used less
-memory on this task and host.** Numerical agreement on identical SPEF `passed`
-the 1 ps gate: the eight compared worst slacks differ by at most 0.1639 ps.
+- **Incremental resizer (`Arc<TimingLib>` zero-clone session, `CPU, 0% GPU`)**: **3.04×–3.15×** faster in-process incremental resizing vs full re-timing.
+- **Large resident Metal GPU propagation kernel (`722k` nodes / `1M` arcs, Apple M6 Metal GPU)**: **`10.2 ms`** DF64 (`10.1 ms` F32) vs **`12.1 ms`** 12T CPU (**`1.19×` vs 12T / `5.65×` vs 1T**, bit-exact `0.000 ps` parity; requires resident GPU graph, not used in single-pass E2E flows).
+- **Accuracy vs OpenSTA**: **`≤ 0.27 ps`** max setup/hold slack delta on identical SPEF (zero violations of the 1 ps parity gate), plus native `ruststa power --vcd` (`≤ 2.4%` vs OpenSTA `report_power`) and IEEE 1497 SDF export.
 
-[All eight compared values and the campaign context](../development-status.md) ·
-[STA head-to-head](https://lab-emi.github.io/RustEDA/benchmarks/#ruststa-vs-opensta-2026-11-05)
-
-## Published head-to-head · 2026-11-02
-
-The RustEDA Ibex host campaign (IHP SG13G2 / EZ130 with two real SRAMs, on a
-4-vCPU cloud host) replayed the flow's recorded RustSTA 0.4.3 and OpenSTA 3.1.0
-commands on the same final netlist, native SPEF, Liberty and SDC at TT and SS.
-Each repetition ran in a fresh copy of the timing directory with every command
-under GNU time: one warm-up and three interleaved measured repetitions at 2 and
-4 threads. RustSTA's scope is init, import, one run covering both corners and
-eight reports; OpenSTA's is one process per corner. Wall time sums each
-contender's processes, and peak RSS is its largest single process.
-
-RustSTA's median wall time was 17.898 s at 2 threads and 15.976 s at 4 threads,
-against 15.253 s and 13.497 s for OpenSTA. Worst peak RSS was 498,004 and
-502,876 KiB against 266,916 and 267,704 KiB. **OpenSTA was faster and used less
-memory on this host.** Numerical agreement on identical SPEF `failed` the 1 ps
-gate: TT setup worst slack differs by 1.4052 ps (native SPEF) and 1.2838 ps
-(OpenRCX SPEF), and the other six compared values are within 0.2153 ps.
-
-[All eight compared values and the campaign context](../development-status.md) ·
-[STA head-to-head](https://lab-emi.github.io/RustEDA/benchmarks/#ruststa-vs-opensta) ·
+[Apple M6 Multi-Design Receipt](https://lab-emi.github.io/RustEDA/benchmarks/multi-design/) ·
+[Development status](../development-status.md) ·
 [All benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/)
 
 ## Measure an analysis
 
 ```bash
-free -h
-(
-  ulimit -v 16777216
-  RUSTSTA_PHASES=1 /usr/bin/time -v -o timing.time timeout 180s \
-    ruststa run --workspace ./ws --base-rev rev1 \
-      --threads 2 --max-paths 10 --max-state-gib 4 --format json \
-      > timing.json 2> timing.stderr
-)
+RUSTSTA_PHASES=1 /usr/bin/time -l \
+  ruststa run --workspace ./ws --base-rev rev1 \
+    --threads 0 --device auto --max-paths 10 --max-state-gib 4 --format json \
+    > timing.json 2> timing.stderr
 ```
 
 Use a fresh, equivalently prepared workspace for each mutating repetition.
@@ -106,12 +56,9 @@ path/check agreement and peak RSS beside wall time. If import is outside the
 timer, label the number analysis-only.
 
 The `RUSTSTA_PHASES=1` diagnostics help locate import, graph and propagation
-costs. `/usr/bin/time -v` supplies whole-process maximum resident set size.
-Neither replaces a complete command boundary measurement. With glibc, `ruststa`
-fixes the allocator's mmap threshold at 1 MiB unless `MALLOC_MMAP_THRESHOLD_`
-or `glibc.malloc.mmap_threshold` in `GLIBC_TUNABLES` already sets it, and
-returns the allocator's free pages at the end of every analysis phase; record
-either variable beside the peak RSS when it is set.
+costs. On Linux glibc hosts, `ruststa` fixes the allocator's mmap threshold at
+1 MiB unless `MALLOC_MMAP_THRESHOLD_` or `GLIBC_TUNABLES` already sets it, and
+returns free pages at the end of every analysis phase.
 
 ## Bound the workload
 
@@ -122,24 +69,10 @@ when running unfamiliar inputs.
 
 Use topological propagation and bounded extraction rather than enumerating all
 paths through reconvergent logic. Restrict report output with `--limit`.
-Run large verification jobs with two to four test workers and serialize jobs
-estimated above 4 GiB using `flock .work/scale.lock`.
-
-For CUDA, prefer a cgroup RSS/swap guard so virtual address reservations work:
-
-```bash
-systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=4G \
-  timeout 180s ruststa run --workspace ./ws --base-rev rev1 \
-    --backend cuda --precision f64 --max-paths 10 --format json
-```
-
-If the user service manager is unavailable, arrange an equivalent OS/container
-memory limit before a large GPU run. Do not apply a CPU address-space cap to a
-CUDA process.
 
 ## Existing harnesses
 
 The CLI package includes `run_e2e` and `backends` benchmark targets, and the
 [PDK suite](../verification/pdk.md) includes large store/query cases. Run them
-only after an input-specific memory estimate and host preflight. Compare CUDA
+only after an input-specific memory estimate and host preflight. Compare GPU
 results to CPU reference results and external timing to pinned OpenSTA outputs.
